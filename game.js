@@ -5,11 +5,15 @@
 /* ============================================================
    1. CONSTANTS & UTILS
    ============================================================ */
-var VW = 480, VH = 270;
+var VW = 480, VH = 270;                // 현재 뷰포트(가상 해상도) — 가로/데스크톱 480×270, 세로 폰은 동적
+var PORTRAIT = false;                  // v5: 세로 레이아웃(CSS 풀필) 모드 여부
+var FILL = false;                      // v5: 뷰가 270보다 세로로 길게 확장된 상태(viewOY>0) — HUD 좌표 보정용
+var viewOY = 0;                        // v5: 설계 270 밴드를 아래로 내리는 오프셋(=VH-270) = 위쪽으로 확장된 밤하늘 높이
+var SKY_TOP = 0;                       // v5: 화면 맨 위의 월드 y (= -viewOY)
 var GROUND_Y = 238;
 var HUD_H = 26;
 var WORLD_W = 3300;
-var CAM_MAX = WORLD_W - VW;            // 2820
+var CAM_MAX = WORLD_W - VW;            // 2820 (가로) / 세로에선 3300-VW로 재계산
 var GRAV = 0.46;
 var JUMP_V = -8.1;
 var F_KR = "Galmuri11, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif";
@@ -44,12 +48,48 @@ var elems = {
 function isWideLayout(){
   return (window.innerWidth >= 900) || (window.innerWidth > window.innerHeight && window.innerHeight < 560);
 }
+function ovShift(){ return (VH - 270) / 2; }   // v5: 오버레이 세로 중앙 정렬 (가로 480×270에선 0)
+function hudCX(){ return FILL ? (VW - 120) / 2 : VW / 2; }   // v5: 우상단 🔊/⏸ 자리를 피한 상단 HUD 중심축
+var _lastVW = 0, _lastVH = 0;
 function applyLayout(){
   var wide = isWideLayout();
   document.body.classList.toggle('wide', wide);
+  PORTRAIT = !wide;
+  var stage = document.getElementById('stageWrap');
+  var r = stage ? stage.getBoundingClientRect() : null;
+  var sw = r && r.width > 0 ? r.width : Math.max(1, window.innerWidth);
+  var sh = r && r.height > 0 ? r.height : Math.max(1, window.innerHeight);
+  var nvw, nvh;
+  if (PORTRAIT){
+    // 세로: 캔버스가 컨트롤러 바로 위까지 꽉 채움. 가상 가로폭 = 화면 폭(380~440) → 거의 1:1 픽셀
+    nvw = clamp(Math.round(sw), 380, 440);
+    nvh = nvw * sh / sw;
+    if (nvh < 270){ nvh = 270; nvw = Math.max(320, Math.round(270 * sw / sh)); }
+    nvw = Math.round(nvw); nvh = Math.round(nvh);
+  } else {
+    nvw = 480; nvh = 270;
+  }
+  VW = nvw; VH = nvh;
+  viewOY = VH - 270;
+  FILL = viewOY > 0;
+  SKY_TOP = -viewOY;
+  CAM_MAX = WORLD_W - VW;
+  if (cv.width !== VW) cv.width = VW;
+  if (cv.height !== VH) cv.height = VH;
+  ctx.imageSmoothingEnabled = false;
+  document.documentElement.style.setProperty('--hud-h', (HUD_H * sw / VW).toFixed(1) + 'px');
+  if (typeof SKY !== 'undefined' && SKY && SKY.canvas && (VW !== _lastVW || VH !== _lastVH)) buildSky();
+  _lastVW = VW; _lastVH = VH;
 }
 window.addEventListener('resize', applyLayout);
-window.addEventListener('orientationchange', function(){ setTimeout(applyLayout, 120); });
+window.addEventListener('orientationchange', function(){ setTimeout(applyLayout, 120); setTimeout(applyLayout, 400); });
+if (typeof ResizeObserver !== 'undefined'){
+  try {
+    var _ro = new ResizeObserver(function(){ applyLayout(); });
+    var _sw = document.getElementById('stageWrap');
+    if (_sw) _ro.observe(_sw);
+  } catch (e){}
+}
 applyLayout();
 
 /* ============================================================
@@ -235,21 +275,33 @@ var FC = document.createElement('canvas'); FC.width = 140; FC.height = 140;
 var FX = FC.getContext('2d');
 FX.imageSmoothingEnabled = false;
 
-function buildPrerenders(){
-  // ---- sky ----
-  var c = document.createElement('canvas'); c.width = VW; c.height = VH; var g = c.getContext('2d');
+/* v5: 하늘 프리렌더 — 밴드 8색을 화면 맨 위부터 지평선(설계 y 176)까지 균등 배치.
+   가로 모드(viewOY=0)는 기존 22px 밴드와 완전히 동일하고, 세로 모드에선 확장된 위쪽 하늘까지
+   같은 팔레트의 그라데이션·디더링이 이어진다. */
+function buildSky(){
+  if (!SKY.canvas) SKY.canvas = document.createElement('canvas');
+  var c = SKY.canvas;
+  if (c.width !== VW || c.height !== VH){ c.width = VW; c.height = VH; }
+  var g = c.getContext('2d');
+  g.clearRect(0, 0, VW, VH);
   var bands = ['#060a16','#081022','#0b152c','#0e1b38','#112246','#142955','#173163','#1a396d'];
+  var horizon = viewOY + 176;
+  var bh = horizon / bands.length;
   for (var i = 0; i < bands.length; i++){
-    g.fillStyle = bands[i]; g.fillRect(0, i * 22, VW, 22);
+    var y0 = Math.round(i * bh), y1 = Math.round((i + 1) * bh);
+    g.fillStyle = bands[i]; g.fillRect(0, y0, VW, y1 - y0);
     if (i < bands.length - 1){
       g.fillStyle = bands[i + 1];
-      for (var y = i * 22 + 16; y < i * 22 + 22; y += 2){
+      for (var y = y1 - 6; y < y1; y += 2){
         for (var x = ((y >> 1) & 1) * 2; x < VW; x += 4) g.fillRect(x, y, 2, 2);
       }
     }
   }
-  g.fillStyle = bands[bands.length - 1]; g.fillRect(0, bands.length * 22, VW, VH - bands.length * 22);
-  SKY.canvas = c;
+  g.fillStyle = bands[bands.length - 1]; g.fillRect(0, Math.round(horizon), VW, VH - Math.round(horizon) + 1);
+}
+function buildPrerenders(){
+  // ---- sky ----
+  buildSky();
 
   // ---- moon ----
   var mc = document.createElement('canvas'); mc.width = 96; mc.height = 96; var mg = mc.getContext('2d');
@@ -771,6 +823,8 @@ function updatePlayer(){
   p.x += p.vx;
   if (p.x < 10){ p.x = 10; p.vx = 0; }
   if (p.x > WORLD_W - 12){ p.x = WORLD_W - 12; p.vx = 0; }
+  // v5: 보스전 카메라 고정 시 화면 밖 왼쪽으로 걸어나갈 수 없게 아레나 왼쪽 경계 고정
+  if (boss && p.x < cam.x + 16){ p.x = cam.x + 16; if (p.vx < 0) p.vx = 0; }
   var prevY = p.y;
   p.y += p.vy;
   var wasGround = p.onGround;
@@ -934,7 +988,7 @@ function updateWind(){
     if (wind.t <= 0){ wind.mode = 'calm'; wind.nextIn = 280 + Math.floor(Math.random() * 190); }
   }
   if (windPower() > 0 && timeF % 3 === 0){
-    particles.push({ kind:'leaf', x: cam.x + VW + 12, y: 36 + Math.random() * 196, vx: -(3.4 + Math.random() * 2.0), vy: rand(-0.35, 0.35), life: 220, t: Math.random() * 100, flip: Math.random() < 0.5 });
+    particles.push({ kind:'leaf', x: cam.x + VW + 12, y: SKY_TOP + 36 + Math.random() * (GROUND_Y - 42 - SKY_TOP), vx: -(3.4 + Math.random() * 2.0), vy: rand(-0.35, 0.35), life: 220, t: Math.random() * 100, flip: Math.random() < 0.5 });
   }
 }
 
@@ -1685,7 +1739,7 @@ function updateBoss(){
       } else {
         particles.push({ kind:'spark', x: b.x - 150 + rand(-30, 20), y: GROUND_Y - 90 + rand(-28, 28), vx: rand(3.0, 5.5), vy: rand(-0.3, 0.3), grav: 0, life: 26, max: 34, col: Math.random() < 0.5 ? '#bff6ff' : '#ffffff', size: 1 });
       }
-      if (Math.random() < 0.6) particles.push({ kind:'leaf', x: cam.x + (push ? VW + 8 : -8), y: 40 + Math.random() * 180, vx: (push ? -1 : 1) * (3.0 + Math.random() * 1.5), vy: rand(-0.3, 0.3), life: 110, t: Math.random() * 100, flip: Math.random() < 0.5 });
+      if (Math.random() < 0.6) particles.push({ kind:'leaf', x: cam.x + (push ? VW + 8 : -8), y: SKY_TOP + 40 + Math.random() * (GROUND_Y - 58 - SKY_TOP), vx: (push ? -1 : 1) * (3.0 + Math.random() * 1.5), vy: rand(-0.3, 0.3), life: 110, t: Math.random() * 100, flip: Math.random() < 0.5 });
     }
     if (b.modeT >= tele + GUST_ACTIVE){ b.mode = 'idle'; b.modeT = 0; b.idleDur = 28 + Math.floor(Math.random() * 15); }
   } else if (b.mode === 'fan_tornado'){
@@ -1946,35 +2000,90 @@ function drawPine(g, x, baseY, h, c1, c2, c3, sway){
     }
   }
 }
+function drawNightSkyExtras(camX){
+  // v5: 세로 확장 하늘 전용 — 옅은 야간 구름 띠(패럴랙스)·가끔 떨어지는 별. 가로 모드(viewOY=0)에선 안 그림.
+  var g = ctx, oy = viewOY;
+  if (oy < 60) return;
+  var layers = [
+    { yf: 0.16, par: 0.05, n: 4, col: '#0e1a33', hi: '#16274a', sp: 0.05 },
+    { yf: 0.36, par: 0.08, n: 4, col: '#101e3a', hi: '#1a2d54', sp: 0.07 },
+    { yf: 0.60, par: 0.12, n: 3, col: '#122444', hi: '#1d345e', sp: 0.10 },
+    { yf: 0.82, par: 0.16, n: 3, col: '#152a4e', hi: '#223f6e', sp: 0.13 }
+  ];
+  for (var L = 0; L < layers.length; L++){
+    var ly = layers[L];
+    var cy = Math.round(oy * ly.yf);
+    for (var k = 0; k < ly.n; k++){
+      var seed = L * 17.3 + k * 5.9;
+      var w = Math.round(70 + hash(seed) * 90);
+      var span = VW + 260;
+      var x = (hash(seed + 3.1) * span - camX * ly.par - timeF * ly.sp) % span;
+      if (x < 0) x += span;
+      x = Math.round(x - 130);
+      if (x < -w || x > VW + w) continue;
+      var cy2 = cy + Math.round(hash(seed + 7.7) * 14) - 7;
+      g.fillStyle = ly.col;
+      g.fillRect(x - Math.round(w * 0.50), cy2, w, 4);
+      g.fillRect(x - Math.round(w * 0.36), cy2 - 4, Math.round(w * 0.74), 4);
+      g.fillRect(x - Math.round(w * 0.20), cy2 - 8, Math.round(w * 0.46), 4);
+      g.fillStyle = ly.hi;
+      g.fillRect(x - Math.round(w * 0.18), cy2 - 8, Math.round(w * 0.40), 1);
+      g.fillRect(x - Math.round(w * 0.33), cy2 - 4, Math.round(w * 0.62), 1);
+      g.fillRect(x - Math.round(w * 0.46), cy2, Math.round(w * 0.84), 1);
+    }
+  }
+  // 슈팅스타 (약 9초마다 한 번)
+  var per = 540, t = timeF % per, seg = Math.floor(timeF / per);
+  if (t < 16){
+    var sx0 = Math.round(hash(seg * 3.7 + 0.9) * VW * 0.65 + VW * 0.18);
+    var sy0 = Math.round(oy * (0.10 + hash(seg * 9.1 + 2.3) * 0.36));
+    var p = t / 16;
+    for (var j = 0; j < 8; j++){
+      var kk = p - j * 0.045;
+      if (kk < 0) continue;
+      var a = (1 - j / 8) * (1 - p * 0.7) * 0.8;
+      g.fillStyle = 'rgba(225,240,255,' + a.toFixed(2) + ')';
+      g.fillRect(Math.round(sx0 - kk * 46), Math.round(sy0 + kk * 26), j === 0 ? 2 : 1, j === 0 ? 2 : 1);
+    }
+  }
+}
 function drawBackdrops(camX){
   var g = ctx;
+  var oy = viewOY;
   g.drawImage(SKY.canvas, 0, 0);
-  // stars
-  for (var i = 0; i < 64; i++){
+  // stars — 세로 모드에선 확장 하늘 전체에 (가로 480×270은 기존 64개·배치 그대로)
+  var starN = 64 + (oy > 0 ? Math.round(oy * 0.42) : 0);
+  var starSpan = 132 + oy;
+  for (var i = 0; i < starN; i++){
     var sx = Math.round(hash(i * 3.1 + 1.3) * VW);
-    var sy = Math.round(hash(i * 7.7 + 2.1) * 132 + 4);
+    var sy = Math.round(hash(i * 7.7 + 2.1) * starSpan + 4);
     var tw = 0.5 + 0.5 * Math.sin(timeF * 0.05 + i * 1.7);
     g.fillStyle = 'rgba(205,228,255,' + (0.22 + 0.55 * tw).toFixed(2) + ')';
     if (i % 6 === 0) g.fillRect(sx, sy, 2, 2); else g.fillRect(sx, sy, 1, 1);
+    if (oy > 0 && i % 11 === 0 && tw > 0.62){
+      g.fillRect(sx - 2, sy, 1, 1); g.fillRect(sx + 2, sy, 1, 1); g.fillRect(sx, sy - 2, 1, 1); g.fillRect(sx, sy + 2, 1, 1);
+    }
   }
-  // moon
-  var mx = 372 - camX * 0.045;
-  g.drawImage(MOON.canvas, Math.round(mx - 48), Math.round(44 - 48));
+  drawNightSkyExtras(camX);
+  // moon — 가로는 기존 위치(372,44), 세로는 확장 하늘 위쪽(oy의 40% 높이)
+  var mx = (oy > 0 ? VW * 0.78 : 372) - camX * 0.045;
+  var my = oy > 0 ? Math.round(oy * 0.40) : 44;
+  g.drawImage(MOON.canvas, Math.round(mx - 48), Math.round(my - 48));
   // distant hills
   g.fillStyle = '#0c1a34';
-  g.beginPath(); g.moveTo(0, 180);
+  g.beginPath(); g.moveTo(0, oy + 180);
   for (var x = 0; x <= VW; x += 8){
     var wx = x + camX * 0.18;
     var y = 158 + Math.sin(wx * 0.017) * 6 + Math.sin(wx * 0.007 + 2) * 5;
-    g.lineTo(x, y);
+    g.lineTo(x, oy + y);
   }
-  g.lineTo(VW, 180); g.closePath(); g.fill();
+  g.lineTo(VW, oy + 180); g.closePath(); g.fill();
   // sea
-  g.fillStyle = '#10294c'; g.fillRect(0, 164, VW, 76);
-  g.fillStyle = '#24507f'; g.fillRect(0, 164, VW, 2);
+  g.fillStyle = '#10294c'; g.fillRect(0, oy + 164, VW, 76);
+  g.fillStyle = '#24507f'; g.fillRect(0, oy + 164, VW, 2);
   var cols = ['#153a63', '#1a4879', '#20588f', '#2a6ba6', '#337dbd'];
   for (var k = 0; k < 5; k++){
-    var baseY = 170 + k * 12;
+    var baseY = oy + 170 + k * 12;
     for (var xx = -8; xx < VW + 8; xx += 4){
       var wx2 = xx + camX * (0.3 + k * 0.1);
       var yo = Math.sin(wx2 * 0.05 + timeF * (0.035 + k * 0.012) + k * 1.9) * 2.0 + Math.sin(wx2 * 0.13 - timeF * 0.03) * 1.0;
@@ -1988,7 +2097,7 @@ function drawBackdrops(camX){
   }
   // moon reflection shimmer on sea
   for (var ri = 0; ri < 12; ri++){
-    var ry = 172 + ri * 6;
+    var ry = oy + 172 + ri * 6;
     var rw = Math.max(4, 26 - ri * 2);
     var rx = mx - rw / 2 + Math.sin(timeF * 0.06 + ri * 1.3) * 4;
     g.fillStyle = (ri + (timeF >> 4)) % 3 === 0 ? 'rgba(200,210,170,0.30)' : 'rgba(180,195,170,0.16)';
@@ -2139,7 +2248,7 @@ function drawGroundTile(g, camX){
 function drawWorld(camX){
   var g = ctx;
   g.save();
-  g.translate(-Math.round(camX), 0);
+  g.translate(-Math.round(camX), viewOY);   // v5: 월드 전체를 확장 하늘만큼 아래로 — 물리·좌표는 설계 그대로
 
   drawGroundTile(g, camX);
 
@@ -2617,7 +2726,7 @@ function drawWeather(){
       g.lineWidth = 1;
       g.beginPath();
       for (var s = 0; s < nS; s++){
-        var y = 28 + hash(s * 4.1 + pass * 9.7) * 204;
+        var y = 28 + hash(s * 4.1 + pass * 9.7) * (VH - 66);
         var len = 18 + hash(s * 7.3) * 22 + (windy ? 12 : 0);
         var trav = (timeF * (8 + (s % 3) * 3) * spd + s * 97 + pass * 41) % (VW + 240);
         if (dirRight){
@@ -2701,13 +2810,14 @@ function drawHUD(){
 function drawBossBar(){
   if (!boss || state !== 'play') return;
   var g = ctx;
-  var x0 = VW / 2 - 130, y0 = HUD_H + 3;
-  g.fillStyle = 'rgba(4,6,14,0.82)'; g.fillRect(x0, y0, 260, 18);
-  g.fillStyle = '#2a3a5c'; g.fillRect(x0, y0, 260, 1); g.fillRect(x0, y0 + 17, 260, 1);
+  var wBar = FILL ? Math.min(260, VW - 130) : 260;   // v5: 좁은 세로 화면에선 우상단 버튼과 겹치지 않게 살짝 줄임
+  var x0 = hudCX() - wBar / 2, y0 = HUD_H + 3;
+  g.fillStyle = 'rgba(4,6,14,0.82)'; g.fillRect(x0, y0, wBar, 18);
+  g.fillStyle = '#2a3a5c'; g.fillRect(x0, y0, wBar, 1); g.fillRect(x0, y0 + 17, wBar, 1);
   g.font = '700 10px ' + F_KR; g.textBaseline = 'middle'; g.textAlign = 'left';
   g.fillStyle = boss.enraged ? '#ffb3b3' : '#d6f2ff';
   g.fillText('바람의 괴물', x0 + 6, y0 + 9);
-  var bx = x0 + 70, bw = 182, by = y0 + 5, bh = 8;
+  var bx = x0 + 70, bw = wBar - 78, by = y0 + 5, bh = 8;
   g.fillStyle = boss.enraged ? '#170f26' : '#0d1a24'; g.fillRect(bx, by, bw, bh);
   var ratio = clamp(boss.hp / boss.maxhp, 0, 1);
   g.fillStyle = boss.flash > 0 ? '#ffffff' : (boss.enraged ? '#9b5bff' : '#35c8e8');
@@ -2728,15 +2838,16 @@ function drawBossCue(){
   var label = push ? '<< 30M/S 돌풍!' : '흡입 >>!';
   var col = push ? '#ff7a5c' : '#7fe7ff';
   var y = 60;
-  g.fillStyle = 'rgba(4,6,14,0.64)'; g.fillRect(VW / 2 - 94, y - 12, 188, 24);
-  g.fillStyle = col; g.fillRect(VW / 2 - 94, y - 12, 188, 1); g.fillRect(VW / 2 - 94, y + 11, 188, 1);
+  var cx = hudCX();
+  g.fillStyle = 'rgba(4,6,14,0.64)'; g.fillRect(cx - 94, y - 12, 188, 24);
+  g.fillStyle = col; g.fillRect(cx - 94, y - 12, 188, 1); g.fillRect(cx - 94, y + 11, 188, 1);
   var k = (b.modeT >> 2) % 2;
-  txt(g, label, VW / 2, y, 12, active ? '#ffffff' : (k ? col : '#ffe9e2'), '#0a0d18', F_KR, 'center', true);
+  txt(g, label, cx, y, 12, active ? '#ffffff' : (k ? col : '#ffe9e2'), '#0a0d18', F_KR, 'center', true);
   // 방향 화살표 (진행 방향으로 흐르는 삼각형)
   var ph = (timeF >> 1) % 3;
   for (var i = 0; i < 3; i++){
     var lit = (i === ph);
-    var ax = push ? (VW / 2 - 82 - i * 4) : (VW / 2 + 82 + i * 4);
+    var ax = push ? (cx - 82 - i * 4) : (cx + 82 + i * 4);
     var acol = lit ? '#ffffff' : col;
     if (push){
       g.fillStyle = acol;
@@ -2750,19 +2861,35 @@ function drawBossCue(){
 function drawWarning(){
   if (warningT <= 0) return;
   var g = ctx;
+  var oy = ovShift();
   var blink = (warningT >> 3) % 2 === 0;
-  g.fillStyle = 'rgba(60,0,6,0.55)'; g.fillRect(0, 96, VW, 62);
-  g.fillStyle = '#ff3b4e'; g.fillRect(0, 96, VW, 2); g.fillRect(0, 156, VW, 2);
-  if (blink) txt(g, 'WARNING', VW / 2, 114, 14, '#ff4757', '#2a0008', F_EN);
-  txt(g, '바람의 괴물', VW / 2, 138, 20, '#ffd23f', '#2a0008', F_KR, 'center', true);
+  g.fillStyle = 'rgba(60,0,6,0.55)'; g.fillRect(0, 96 + oy, VW, 62);
+  g.fillStyle = '#ff3b4e'; g.fillRect(0, 96 + oy, VW, 2); g.fillRect(0, 156 + oy, VW, 2);
+  if (blink) txt(g, 'WARNING', VW / 2, 114 + oy, 14, '#ff4757', '#2a0008', F_EN);
+  txt(g, '바람의 괴물', VW / 2, 138 + oy, 20, '#ffd23f', '#2a0008', F_KR, 'center', true);
 }
 
 function drawTitleOverlay(){
   var g = ctx;
+  var sy = ovShift();                       // v5: 세로 확장 화면에선 제목 블록을 화면 중앙으로 (가로 0)
   var grd = g.createLinearGradient(0, 0, 0, VH);
-  grd.addColorStop(0, 'rgba(3,5,12,0.82)'); grd.addColorStop(0.45, 'rgba(3,5,12,0.42)');
-  grd.addColorStop(0.62, 'rgba(3,5,12,0.0)'); grd.addColorStop(0.72, 'rgba(3,5,12,0.0)'); grd.addColorStop(1, 'rgba(3,5,12,0.55)');
+  if (sy > 0){
+    // 확장 하늘 위(Y)는 살짝만 어둡게 → 제목 뒤 진하게 → 장면 밴드 위는 투명 → 바닥만 기존처럼 은은하게
+    var f = function(y){ return clamp(y / VH, 0, 1); };
+    grd.addColorStop(0, 'rgba(3,5,12,0.22)');
+    grd.addColorStop(f(sy * 0.60), 'rgba(3,5,12,0.22)');
+    grd.addColorStop(f(sy + 8), 'rgba(3,5,12,0.80)');
+    grd.addColorStop(f(sy + 121), 'rgba(3,5,12,0.42)');
+    grd.addColorStop(f(sy + 167), 'rgba(3,5,12,0.0)');
+    grd.addColorStop(f(sy + 194), 'rgba(3,5,12,0.0)');
+    grd.addColorStop(f(sy + 270), 'rgba(3,5,12,0.55)');
+    grd.addColorStop(1, 'rgba(3,5,12,0.55)');
+  } else {
+    grd.addColorStop(0, 'rgba(3,5,12,0.82)'); grd.addColorStop(0.45, 'rgba(3,5,12,0.42)');
+    grd.addColorStop(0.62, 'rgba(3,5,12,0.0)'); grd.addColorStop(0.72, 'rgba(3,5,12,0.0)'); grd.addColorStop(1, 'rgba(3,5,12,0.55)');
+  }
   g.fillStyle = grd; g.fillRect(0, 0, VW, VH);
+  g.save(); g.translate(0, sy);
 
   txt(g, 'OTG 마계촌', VW / 2, 46, 33, '#ffd23f', '#1c0f00', F_KR, 'center', true);
   txt(g, '황포의 밤', VW / 2, 82, 22, '#f4f7ff', '#0a1020', F_KR, 'center', true);
@@ -2784,6 +2911,7 @@ function drawTitleOverlay(){
   g.font = '7px ' + F_EN; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillStyle = '#cfe2ff';
   g.fillText(recStr, VW / 2, 250);
+  g.restore();
 }
 
 function drawIntroLanternGlow(g, tn){
@@ -2810,20 +2938,25 @@ function drawIntroOverlay(){
   if (introFlags.popped && introT < INTRO_T.POP + 44 && player && !player.onGround){
     var k = introT - INTRO_T.POP;
     var bobY = Math.round(Math.sin(k * 0.5) * 2);
-    txt(g, '!', Math.round(player.x), Math.round(player.y - 72 + bobY), 22, '#ffd23f', '#1a0d00', F_EN);
+    txt(g, '!', Math.round(player.x), Math.round(player.y - 72 + bobY + viewOY), 22, '#ffd23f', '#1a0d00', F_EN);
   }
 }
 function drawPauseOverlay(){
   var g = ctx;
+  var sy = ovShift();
   g.fillStyle = 'rgba(3,5,12,0.74)'; g.fillRect(0, 0, VW, VH);
+  g.save(); g.translate(0, sy);
   txt(g, 'PAUSED', VW / 2, 100, 14, '#ffd23f', '#000', F_EN);
   txt(g, '일시정지', VW / 2, 128, 20, '#f4f7ff', '#000', F_KR, 'center', true);
   txt(g, 'P / Esc / II 버튼 / 화면 탭 → 계속', VW / 2, 160, 11, '#cfe2ff', '#000', F_KR);
+  g.restore();
 }
 
 function drawGameOverOverlay(){
   var g = ctx;
+  var sy = ovShift();
   g.fillStyle = 'rgba(22,3,8,0.76)'; g.fillRect(0, 0, VW, VH);
+  g.save(); g.translate(0, sy);
   txt(g, 'GAME OVER', VW / 2, 90, 16, '#ff5d6c', '#2a0006', F_EN);
   txt(g, '패딩도 내복도 다 털렸다…', VW / 2, 118, 12, '#ffd7d7', '#2a0006', F_KR);
   g.fillStyle = 'rgba(8,12,24,0.85)'; g.fillRect(VW / 2 - 110, 136, 220, 44);
@@ -2836,12 +2969,15 @@ function drawGameOverOverlay(){
     txt(g, 'NEW RECORD!', VW / 2, 196, 9, '#ffd23f', '#000', F_EN);
   }
   txt(g, 'RETRY: 아래 버튼 / X · Enter / 화면 탭', VW / 2, 228, 10, '#cfe2ff', '#000', F_KR);
+  g.restore();
 }
 
 function drawClearOverlay(){
   var g = ctx;
   if (!clearInfo) return;
+  var sy = ovShift();
   g.fillStyle = 'rgba(3,6,16,0.8)'; g.fillRect(0, 0, VW, VH);
+  g.save(); g.translate(0, sy);
   txt(g, 'STAGE CLEAR!', VW / 2, 38, 14, '#ffd23f', '#1c0f00', F_EN);
   txt(g, '황포의 밤 · 바람의 괴물 격파', VW / 2, 58, 12, '#cfe2ff', '#000', F_KR);
 
@@ -2874,6 +3010,7 @@ function drawClearOverlay(){
   }
   g.textAlign = 'center';
   txt(g, 'RETRY: 아래 버튼 / X · Enter / 화면 탭', VW / 2, 232, 10, '#cfe2ff', '#000', F_KR);
+  g.restore();
 }
 
 /* ============================================================
@@ -2891,14 +3028,14 @@ function render(){
     g.translate(Math.round(rand(-m, m)), Math.round(rand(-m, m)));
   }
   drawBackdrops(camX);
-  // pine layers
-  drawPineLayer(camX, 0.5, PINES_BACK, 234, 1.0, '#08150f', '#0b1c14', '#123024', pineUpB);
-  drawPineLayer(camX, 0.82, PINES_FRONT, 240, 1.15, '#0c2118', '#0f2a1e', '#1c4630', pineUpF);
+  // pine layers (v5: 세로 모드에선 확장 하늘만큼 아래로 — 설계 y + viewOY)
+  drawPineLayer(camX, 0.5, PINES_BACK, 234 + viewOY, 1.0, '#08150f', '#0b1c14', '#123024', pineUpB);
+  drawPineLayer(camX, 0.82, PINES_FRONT, 240 + viewOY, 1.15, '#0c2118', '#0f2a1e', '#1c4630', pineUpF);
 
   if (state === 'title'){
     // decorative hero standing by the tent
     var him = IMG.hero_idle;
-    g.drawImage(him, Math.round(84 - camX - him.width / 2), GROUND_Y - him.height);
+    g.drawImage(him, Math.round(84 - camX - him.width / 2), GROUND_Y + viewOY - him.height);
   }
   drawWorld(camX);
   g.restore();
@@ -2963,6 +3100,7 @@ window.__OTG = {
   hurtBoss: function(d){ hitBoss(d == null ? 5 : d); },
   snapshot: function(){
     return { state: state, score: score, armor: player ? player.armor : null, weapon: player ? player.weapon : null,
+      vw: VW, vh: VH, oy: viewOY, portrait: PORTRAIT, fill: FILL, camMax: CAM_MAX, wide: document.body.classList.contains('wide'),
       px: player ? Math.round(player.x) : 0, py: player ? Math.round(player.y) : 0, camx: Math.round(cam.x),
       enemies: enemies.length, bossHp: boss ? boss.hp : null, bossMode: boss ? boss.mode : null,
       wind: wind.mode, windExtra: wind.extraT, timeF: timeF, gameFrames: gameFrames, proj: projectiles.length,

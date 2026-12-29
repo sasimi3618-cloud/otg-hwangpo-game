@@ -31,16 +31,18 @@
 @font-face{font-family:'Press Start 2P';src:url('assets/fonts/PressStart2P-latin.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;background:#04060c;color:#e8eefc;font-family:Galmuri11,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;-webkit-user-select:none;user-select:none;overscroll-behavior:none;touch-action:manipulation}
-#app{height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:stretch}
-#stageWrap{position:relative;flex:0 0 auto;width:100%;aspect-ratio:16/9;max-width:calc(58dvh * 16 / 9);margin:0 auto;background:#050812;overflow:hidden;border-bottom:2px solid #1c2c4e;box-shadow:0 6px 24px rgba(0,0,0,.65)}
+/* v5: 세로 폰 = 캔버스가 상단(안전영역)부터 터치 컨트롤러 바로 위까지 꽉 채움 */
+#app{position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:stretch;padding-top:env(safe-area-inset-top)}
+#stageWrap{position:relative;flex:1 1 auto;min-height:0;width:100%;background:#050812;overflow:hidden}
 #cv{display:block;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges;background:#050812}
 #scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0px,rgba(0,0,0,0) 2px,rgba(0,0,0,.16) 3px);opacity:.5}
 #vig{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 46px rgba(0,0,0,.6)}
-#pad{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;justify-content:space-between;padding:8px 14px calc(12px + env(safe-area-inset-bottom));gap:6px}
-#padTop{display:flex;justify-content:flex-end;gap:8px;min-height:44px}
-.icon-btn{min-width:54px;min-height:44px;border-radius:12px;border:2px solid #2c4474;border-bottom-width:4px;background:#111c33;color:#dbe7ff;font:700 15px Galmuri11,sans-serif;padding:0 10px}
+#pad{flex:0 0 auto;min-height:calc(150px + env(safe-area-inset-bottom));display:flex;flex-direction:column;justify-content:flex-end;padding:0 14px calc(10px + env(safe-area-inset-bottom));gap:0}
+/* 🔊/⏸ — 캔버스 우측 상단, HUD(SCORE·패딩·무기·WIND) 바로 아래 모서리에 붙인다 */
+#padTop{position:absolute;top:calc(env(safe-area-inset-top) + var(--hud-h,26px) + 4px);right:7px;display:flex;justify-content:flex-end;gap:6px;z-index:20}
+.icon-btn{min-width:48px;min-height:40px;border-radius:10px;border:2px solid #2c4474;border-bottom-width:3px;background:rgba(13,22,42,.82);color:#dbe7ff;font:700 14px Galmuri11,sans-serif;padding:0 8px}
 .icon-btn:active{background:#22375e;transform:translateY(2px);border-bottom-width:2px}
-#actionBar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding-top:14px;gap:12px}
+#actionBar{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:10px;gap:10px}
 #btnPrimary{min-height:62px;min-width:230px;padding:0 26px;border-radius:16px;border:2px solid #ffe27a;border-bottom-width:5px;background:linear-gradient(#ffcf3a,#f0a41c);color:#1a0e00;font:700 17px Galmuri11,sans-serif;letter-spacing:1px;box-shadow:0 6px 0 rgba(0,0,0,.45)}
 #btnPrimary:active{transform:translateY(3px);border-bottom-width:2px}
 #actionHint{color:#9fb6dd;font-size:13px;text-align:center;padding:0 18px;line-height:1.6}
@@ -70,9 +72,13 @@ body[data-state="play"] #actionBar{display:none}
 body[data-state="intro"] #actionBar{display:none}
 body:not([data-state="play"]):not([data-state="intro"]) #padMain{display:none}
 body[data-state="title"] #btnPause{display:none}
-body.wide #stageWrap{max-width:min(94vw,calc(76dvh * 16 / 9));margin-top:6px}
-body.wide #pad{padding:4px 12px 8px;gap:4px;justify-content:flex-start}
-body.wide #padTop{min-height:0;justify-content:center}
+body:not(.wide)[data-state="title"] #pad{justify-content:center}
+/* 가로 폰·데스크톱: 기존 480×270 16:9 레이아웃 그대로 */
+body.wide #app{padding-top:0}
+body.wide #stageWrap{flex:0 0 auto;width:100%;aspect-ratio:16/9;max-width:min(94vw,calc(76dvh * 16 / 9));margin:6px auto 0;border-bottom:2px solid #1c2c4e;box-shadow:0 6px 24px rgba(0,0,0,.65)}
+body.wide #pad{flex:1 1 auto;min-height:0;justify-content:flex-start;padding:4px 12px 8px;gap:4px}
+body.wide #padTop{position:static;top:auto;right:auto;min-height:0;justify-content:center;gap:8px;z-index:auto}
+body.wide .icon-btn{min-width:54px;min-height:44px;border-radius:12px;border-bottom-width:4px;background:#111c33;font-size:15px;padding:0 10px}
 body.wide #deskHelp{display:flex;flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px 14px}
 body.wide #padMain{display:none;max-width:520px}
 body.wide.touchOn #padMain{display:flex}
