@@ -15,6 +15,7 @@ var JUMP_V = -8.1;
 var F_KR = "Galmuri11, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif";
 var F_EN = "'Press Start 2P', monospace";
 var STEP_MS = 1000 / 60;
+var CROUCH_H = 18;
 
 function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
 function rand(a, b){ return a + Math.random() * (b - a); }
@@ -212,6 +213,7 @@ for (var ii = 0; ii < IMG_LIST.length; ii++){
     im.onload = function(){ imgLoaded++; };
     im.onerror = function(){ imgLoaded++; };
     im.src = 'assets/game/' + n + '.png';
+    im.__n = n;
     IMG[n] = im;
   })(IMG_LIST[ii]);
 }
@@ -371,12 +373,21 @@ var newRecordAtDeath = false;
 var overT = 0;                  // frames since gameover/clear screen shown
 var rainDrops = [];
 var fireEmberAcc = 0;
+var windDebris = [];             // 강풍에 날아가는 텐트·소나무
+var pineUpB = [], pineUpF = [];  // 뽑혀 나간 소나무 인덱스별 숨김 카운트다운
+var gustPrev = false, gustFrame = 0;
+var TENT_COLS = [
+  ['#e07a1f', '#a85016', '#2c1408'], ['#8a9a33', '#5c6b1f', '#1c220c'],
+  ['#d9432a', '#9c2a18', '#2a0c06'], ['#3d7fbf', '#255a8f', '#0c1c30'],
+  ['#d9a41c', '#a07412', '#2a1a04'], ['#7b5ea8', '#553f79', '#1a1028']
+];
 
 function makePlayer(){
   return {
     x: 46, y: GROUND_Y, w: 14, h: 28, vx: 0, vy: 0, facing: 1, onGround: true, coyote: 0,
     ducking: false, armor: 1, iframe: 0, hurtT: 0, dead: false, deathT: 0, deadVx: 0, deadVy: 0, deadX: 0, deadY: 0,
-    weapon: 'PEG', weapons: ['PEG'], cool: 0, attackAnim: 0, torchCd: 0, torchAnim: 0, dropT: 0
+    weapon: 'PEG', weapons: ['PEG'], cool: 0, attackAnim: 0, torchCd: 0, torchAnim: 0, dropT: 0,
+    crouch: false, braceShown: false
   };
 }
 
@@ -389,6 +400,9 @@ function resetWorld(){
   crates = CRATE_DEFS.map(function(c){ return { x: c.x, item: c.item, opened: false }; });
   boss = null; bossShots = []; bossCols = [];
   wind = { mode: 'calm', t: 0, nextIn: 250, extraT: 0 };
+  windDebris = []; gustPrev = false; gustFrame = 0;
+  pineUpB = PINES_BACK.map(function(){ return 0; }); pineUpF = PINES_FRONT.map(function(){ return 0; });
+  for (var ti = 0; ti < TENTS.length; ti++){ TENTS[ti].away = false; TENTS[ti].respawnT = 0; }
   spawnFlags = SPAWNS.map(function(){ return false; });
   cam.x = 0;
   clearInfo = null; newRecordAtDeath = false; overT = 0;
@@ -612,20 +626,45 @@ function updatePlayer(){
     return;
   }
 
-  // duck
-  var wantDuck = input.down && p.onGround;
-  p.ducking = wantDuck;
-  p.h = wantDuck ? 16 : 28;
+  // ---- 앉기(crouch): 지상에서 ▼/↓/S 를 누르면 웅크려 앉음 ----
+  var wasCrouch = p.crouch;
+  var wantCrouch = input.down && p.onGround;
+  if (wantCrouch && !wasCrouch){
+    for (var cd = 0; cd < 5; cd++){
+      particles.push({ kind:'smoke', x: p.x + rand(-7, 7), y: p.y - 1, vx: rand(-0.7, 0.7), vy: rand(-0.4, -0.08), life: 13, max: 13, size: 3, col: '#9fb0c8' });
+    }
+  }
+  p.crouch = wantCrouch;
+  p.ducking = wantCrouch;                 // 기존 이름 호환
+  p.h = wantCrouch ? CROUCH_H : 28;
+
+  var wp = windPower();
+  var gustOn = wp > 0;
 
   // horizontal control
   var dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  var move = p.ducking ? 0 : dir;
-  if (dir !== 0 && !p.ducking) p.facing = dir;
-  var wp = windPower();
-  var windMul = wp > 0 ? 0.72 : 1;
+  var move = p.crouch ? 0 : dir;
+  if (dir !== 0 && !p.crouch) p.facing = dir;
+  if (p.crouch){
+    p.vx = 0;                             // 앉아서는 제자리 버티기
+    if (input.jumpPress) input.jumpPress = false;
+    input.jumpBuf = 0;                    // 앉은 채로는 점프 불가
+  }
+  // 강풍: 맞바람(오른쪽으로)은 크게 느려지고, 순풍(왼쪽)은 살짝 도움
+  var against = gustOn && move > 0;
+  var withWind = gustOn && move < 0;
+  var maxV = 2.3;
+  var accel = p.onGround ? 0.5 : 0.34;
+  if (gustOn){
+    if (against){
+      maxV = 2.3 * clamp(1 / (1 + 1.28 * wp), 0.30, 0.46);   // 지상 역풍 약 44%
+      accel *= p.onGround ? 0.55 : 0.40;
+    } else if (withWind){
+      maxV = 2.3 * (1 + 0.05 * wp);
+    }
+  }
   if (move !== 0){
-    p.vx += move * (p.onGround ? 0.5 : 0.34);
-    var maxV = 2.3 * windMul;
+    p.vx += move * accel;
     if (p.vx > maxV) p.vx = maxV;
     if (p.vx < -maxV) p.vx = -maxV;
   } else {
@@ -633,16 +672,37 @@ function updatePlayer(){
     if (p.vx > 0) p.vx = Math.max(0, p.vx - fr);
     else if (p.vx < 0) p.vx = Math.min(0, p.vx + fr);
   }
-  // wind push
-  if (wp > 0){
-    if (!p.onGround) p.vx -= 0.034 * wp;
-    else p.vx -= 0.012 * wp;
+  // 강풍 밀림: 앉아 있으면(crouch) 전혀 밀리지 않고 그 자리에 버팀!
+  if (gustOn && !p.crouch){
+    if (!p.onGround){
+      p.x -= 0.26 * wp;                   // 점프 중엔 크게 밀림
+      p.vx -= 0.04 * wp;
+      if (p.vx < -maxV) p.vx = -maxV;
+    } else if (move === 0){
+      p.x -= 0.30 * wp;                   // 서 있으면 스르르 뒤로 밀림
+    } else if (against){
+      p.vx -= 0.05 * wp;                  // 맞바람: 한 걸음도 힘겹게
+    }
+  }
+  // 앉아서 강풍 버티기 피드백
+  if (p.crouch && gustOn && p.onGround){
+    if (!p.braceShown){
+      p.braceShown = true;
+      floater('버티기!', p.x, p.y - 32, '#7fe7ff', 'kr');
+    }
+    if ((timeF % 4) === 0){
+      var side = Math.random() < 0.5 ? 1 : -1;
+      particles.push({ kind:'spark', x: p.x + side * rand(6, 11), y: p.y - rand(1, 5), vx: -side * rand(0.7, 1.7) - 0.9, vy: rand(-0.5, -0.05), grav: -0.005, life: 10 + Math.floor(Math.random() * 6), max: 16, col: Math.random() < 0.5 ? '#cfe9ff' : '#ffffff', size: 1 });
+      if ((timeF % 8) === 0) particles.push({ kind:'smoke', x: p.x + rand(-6, 6), y: p.y - 1, vx: -0.6, vy: -0.1, life: 10, max: 10, size: 3, col: '#8fa6c4' });
+    }
+  } else {
+    p.braceShown = false;
   }
 
   // jump (coyote + buffer + variable height)
   if (input.jumpBuf > 0) input.jumpBuf--;
   if (input.jumpPress){ input.jumpPress = false; input.jumpBuf = 7; }
-  if (input.jumpBuf > 0 && (p.onGround || p.coyote > 0)){
+  if (input.jumpBuf > 0 && !p.crouch && (p.onGround || p.coyote > 0)){
     p.vy = JUMP_V; p.onGround = false; p.coyote = 0; input.jumpBuf = 0;
     sfx.jump();
     for (var i = 0; i < 4; i++){
@@ -720,29 +780,31 @@ function cycleWeapon(){
 
 function fireWeapon(){
   var p = player, f = p.facing;
+  var low = p.crouch ? 8 : 0;     // 앉은 자세에선 낮게 발사
   if (p.weapon === 'PEG'){
     p.cool = 16; p.attackAnim = 10;
-    projectiles.push({ kind:'peg', x: p.x + f * 10, y: p.y - 19, vx: 5.6 * f, vy: 0, grav: 0, life: 70, dmg: 2, pierce: 0 });
+    projectiles.push({ kind:'peg', x: p.x + f * 10, y: p.y - 19 + low, vx: 5.6 * f, vy: 0, grav: 0, life: 70, dmg: 2, pierce: 0 });
     sfx.peg();
   } else if (p.weapon === 'HAMMER'){
     p.cool = 40; p.attackAnim = 14;
-    projectiles.push({ kind:'hammer', x: p.x + f * 10, y: p.y - 22, vx: 3.5 * f, vy: -4.9, grav: 0.26, life: 150, dmg: 4, pierce: 2, rot: 0 });
+    projectiles.push({ kind:'hammer', x: p.x + f * 10, y: p.y - 22 + low, vx: 3.5 * f, vy: -4.9, grav: 0.26, life: 150, dmg: 4, pierce: 2, rot: 0 });
     sfx.hammer();
   }
 }
 
 function torchFire(){
   var p = player, f = p.facing;
+  var low = p.crouch ? 8 : 0;     // 앉은 자세에선 낮게 발사
   if (p.torchAnim <= 0){
     p.torchAnim = 2;
-    particles.push({ kind:'flame', x: p.x + f * 15 + rand(-2, 2), y: p.y - 20 + rand(-5, 4), vx: f * (1.9 + Math.random() * 0.9), vy: rand(-0.3, 0.3), life: 15, max: 15, frame: Math.floor(Math.random() * 3) });
-    if (Math.random() < 0.3) particles.push({ kind:'spark', x: p.x + f * 20, y: p.y - 22 + rand(-6, 4), vx: f * (1.6 + Math.random()), vy: rand(-0.8, -0.1), grav: 0.0, life: 12, max: 12, col: Math.random() < 0.5 ? '#ffd23f' : '#ff8a2a', size: 2 });
+    particles.push({ kind:'flame', x: p.x + f * 15 + rand(-2, 2), y: p.y - 20 + low + rand(-5, 4), vx: f * (1.9 + Math.random() * 0.9), vy: rand(-0.3, 0.3), life: 15, max: 15, frame: Math.floor(Math.random() * 3) });
+    if (Math.random() < 0.3) particles.push({ kind:'spark', x: p.x + f * 20, y: p.y - 22 + low + rand(-6, 4), vx: f * (1.6 + Math.random()), vy: rand(-0.8, -0.1), grav: 0.0, life: 12, max: 12, col: Math.random() < 0.5 ? '#ffd23f' : '#ff8a2a', size: 2 });
   }
   p.attackAnim = 6;
   if (p.torchCd <= 0){
     p.torchCd = 5;
     var rx = f > 0 ? p.x + 2 : p.x - 56;
-    var r = { x: rx, y: p.y - 34, w: 54, h: 36 };
+    var r = { x: rx, y: p.y - 34 + low, w: 54, h: 36 };
     for (var i = 0; i < enemies.length; i++){
       var e = enemies[i];
       if (!e.dead && e.hitCd <= 0 && rectsOverlap(r, enemyBox(e))) damageEnemy(e, 1);
@@ -812,7 +874,152 @@ function updateWind(){
     if (wind.t <= 0){ wind.mode = 'calm'; wind.nextIn = 280 + Math.floor(Math.random() * 190); }
   }
   if (windPower() > 0 && timeF % 3 === 0){
-    particles.push({ kind:'leaf', x: cam.x + VW + 12, y: 36 + Math.random() * 196, vx: -(3.2 + Math.random() * 1.9), vy: rand(-0.35, 0.35), life: 220, t: Math.random() * 100, flip: Math.random() < 0.5 });
+    particles.push({ kind:'leaf', x: cam.x + VW + 12, y: 36 + Math.random() * 196, vx: -(3.4 + Math.random() * 2.0), vy: rand(-0.35, 0.35), life: 220, t: Math.random() * 100, flip: Math.random() < 0.5 });
+  }
+}
+
+/* ---------- 강풍 소품: 텐트·소나무 날아감 ---------- */
+function updateWindProps(){
+  var wp = windPower();
+  var gustOn = wp > 0;
+  var warnOn = wind.mode === 'warn';
+
+  // 뽑힌 나무 숨김 카운트다운
+  for (var i = 0; i < pineUpB.length; i++) if (pineUpB[i] > 0) pineUpB[i]--;
+  for (var j = 0; j < pineUpF.length; j++) if (pineUpF[j] > 0) pineUpF[j]--;
+
+  // 날아가는 소품 업데이트
+  for (var k = windDebris.length - 1; k >= 0; k--){
+    var o = windDebris[k];
+    o.t++;
+    o.x += o.vx; o.y += o.vy;
+    o.vy += 0.016; if (o.vy > 0.9) o.vy = 0.9;
+    if (o.kind === 'tent') o.vx -= 0.012;
+    if (o.vx < -4.6) o.vx = -4.6;
+    o.rot += o.vr + (o.kind === 'tent' ? Math.sin(o.t * 0.18) * 0.004 : 0);
+    if (o.x < cam.x - 200 || o.y > GROUND_Y + 70 || o.t > 340){ windDebris.splice(k, 1); }
+  }
+
+  // 날아간 텐트: 바람이 멎고 잠시 뒤 다시 세워짐
+  for (var t = 0; t < TENTS.length; t++){
+    var tn = TENTS[t];
+    if (!tn.away) continue;
+    if (!gustOn){
+      tn.respawnT++;
+      if (tn.respawnT > 84){
+        tn.away = false; tn.respawnT = 0;
+        if (tn.x > cam.x - 60 && tn.x < cam.x + VW + 60){
+          for (var q = 0; q < 7; q++) particles.push({ kind:'smoke', x: tn.x + rand(-tn.w * 0.5, tn.w * 0.5), y: GROUND_Y - rand(2, tn.h), vx: rand(-0.6, 0.6), vy: rand(-0.6, -0.1), life: 18, max: 18, size: 4, col: '#b9c8dc' });
+          burst(tn.x, GROUND_Y - 4, 6, ['#ffd23f', '#ffffff', '#c98a4a'], { sp: 1.8, up: 1.8, size: 2 });
+        }
+      }
+    }
+  }
+
+  // 돌풍 시작: 텐트·소나무 날리기
+  if (gustOn && !gustPrev){
+    gustPrev = true; gustFrame = 1;
+    var launched = 0;
+    for (var t2 = 0; t2 < TENTS.length; t2++){
+      var tn2 = TENTS[t2];
+      if (tn2.away) continue;
+      if (tn2.x > cam.x - 40 && tn2.x < cam.x + VW + 70 && (launched === 0 || Math.random() < 0.5)){ launchTent(tn2); launched++; }
+    }
+    if (launched === 0) spawnFlyingTent(false);
+    tryUprootPine();
+    if (Math.random() < 0.5) tryUprootPine();
+  } else if (gustOn){
+    gustPrev = true; gustFrame++;
+    if (gustFrame === 44) spawnFlyingTent(true);
+    if (gustFrame === 80) tryUprootPine();
+    if (gustFrame === 118 && Math.random() < 0.6) spawnFlyingTent(false);
+  } else {
+    gustPrev = false;
+  }
+
+  // 돌풍 중 흙·잎 파티클 + 소나무 잎 흩날림
+  if (gustOn && (timeF % 4) === 0){
+    particles.push({ kind:'debris', x: cam.x + VW + rand(-20, 30), y: GROUND_Y - rand(0, 6), vx: -(2.6 + Math.random() * 2.2), vy: -rand(0.8, 2.2), rot: rand(0, 6), vr: rand(-0.3, 0.3), life: 44, max: 44, col: Math.random() < 0.5 ? '#5a4630' : '#3a2c1c', size: Math.random() < 0.5 ? 3 : 2 });
+  }
+  if ((warnOn || gustOn) && (timeF % (gustOn ? 5 : 8)) === 0){
+    var front = Math.random() < 0.5;
+    var plist = front ? PINES_FRONT : PINES_BACK;
+    var par = front ? 0.82 : 0.5;
+    var idx = Math.floor(Math.random() * plist.length);
+    var sx = plist[idx] - cam.x * par;
+    if (sx > -10 && sx < VW + 10){
+      var hh = (84 + hash(plist[idx] * 0.37) * 52) * (front ? 1.15 : 1.0);
+      var topY = (front ? 240 : 234) - hh * 0.82;
+      particles.push({ kind:'leaf', x: cam.x + sx + rand(-12, 12), y: topY + rand(-4, 26), vx: -(2.4 + Math.random() * 2.4), vy: rand(-0.5, 0.6), life: 170, t: Math.random() * 100, flip: Math.random() < 0.5 });
+    }
+  }
+}
+function launchTent(tn){
+  tn.away = true; tn.respawnT = 0;
+  windDebris.push({ kind:'tent', x: tn.x, y: GROUND_Y - tn.h / 2 - 4, w: tn.w, h: tn.h, a: tn.a, b: tn.b, d: tn.d,
+    vx: -rand(2.4, 3.2), vy: -rand(2.4, 3.4), vr: (Math.random() < 0.5 ? -1 : 1) * rand(0.09, 0.17), rot: rand(-0.12, 0.12), t: 0 });
+  burst(tn.x - tn.w * 0.3, GROUND_Y - 2, 6, ['#ffe27a', '#ffffff', '#c9b48a'], { sp: 2.6, up: 2.2, size: 2 });
+  burst(tn.x + tn.w * 0.3, GROUND_Y - 2, 6, ['#ffe27a', '#ffffff', '#c9b48a'], { sp: 2.6, up: 2.2, size: 2 });
+  floater('텐트가 날아간다!', tn.x, GROUND_Y - tn.h - 12, '#ffd23f', 'kr');
+}
+function spawnFlyingTent(high){
+  if (windDebris.length >= 4) return;
+  var c = TENT_COLS[Math.floor(Math.random() * TENT_COLS.length)];
+  var w = 72 + Math.random() * 16, h = 44 + Math.random() * 10;
+  windDebris.push({ kind:'tent', x: cam.x + VW + 50 + rand(0, 30), y: GROUND_Y - rand(10, high ? 92 : 34), w: w, h: h, a: c[0], b: c[1], d: c[2],
+    vx: -rand(2.8, 3.8), vy: -rand(1.6, 2.8), vr: (Math.random() < 0.5 ? -1 : 1) * rand(0.08, 0.16), rot: rand(-0.3, 0.3), t: 0 });
+  burst(cam.x + VW + 30, GROUND_Y - 8, 6, ['#ffe27a', '#ffffff', '#c98a4a'], { sp: 2.0, up: 2.2, size: 2 });
+}
+function tryUprootPine(){
+  if (windDebris.length >= 4) return false;
+  var lists = [
+    { list: PINES_FRONT, par: 0.82, baseY: 240, hMul: 1.15, a: '#0c2118', b: '#0f2a1e', c: '#1c4630', up: pineUpF },
+    { list: PINES_BACK, par: 0.5, baseY: 234, hMul: 1.0, a: '#08150f', b: '#0b1c14', c: '#123024', up: pineUpB }
+  ];
+  var cands = [];
+  for (var L = 0; L < lists.length; L++){
+    var o = lists[L];
+    for (var i = 0; i < o.list.length; i++){
+      if (o.up[i] > 0) continue;
+      var sx = o.list[i] - cam.x * o.par;
+      if (sx > 40 && sx < VW - 40) cands.push({ i: i, sx: sx, o: o });
+    }
+  }
+  if (!cands.length) return false;
+  var pick = cands[Math.floor(Math.random() * cands.length)];
+  var h = Math.round((84 + hash(pick.o.list[pick.i] * 0.37) * 52) * pick.o.hMul);
+  pick.o.up[pick.i] = 280;
+  windDebris.push({ kind:'pine', x: cam.x + pick.sx, y: pick.o.baseY - h * 0.42, h: h, c1: pick.o.a, c2: pick.o.b, c3: pick.o.c,
+    vx: -rand(2.0, 3.0), vy: -rand(1.2, 2.2), vr: (Math.random() < 0.5 ? -1 : 1) * rand(0.06, 0.12), rot: rand(-0.12, 0.12), t: 0 });
+  burst(cam.x + pick.sx, pick.o.baseY - 2, 10, ['#4a3524', '#2c1f14', '#6b4a2c', '#2e5c30'], { sp: 2.8, up: 2.8, size: 2, grav: 0.12 });
+  return true;
+}
+function drawRootClump(g, x, baseY){
+  var b = Math.round(baseY);
+  g.fillStyle = '#2c1f14'; g.fillRect(x - 14, b - 1, 28, 5);
+  g.fillStyle = '#4a3524'; g.fillRect(x - 11, b + 4, 22, 4);
+  g.fillStyle = '#6b4a2c'; g.fillRect(x - 8, b + 8, 5, 3); g.fillRect(x + 4, b + 8, 4, 3);
+  g.fillStyle = '#2e5c30'; g.fillRect(x - 14, b - 2, 28, 2);
+  g.fillStyle = '#8a6338'; g.fillRect(x - 10, b + 5, 2, 6); g.fillRect(x + 7, b + 6, 2, 5);
+}
+function drawWindDebris(g){
+  for (var i = 0; i < windDebris.length; i++){
+    var o = windDebris[i];
+    if (o.x < cam.x - 240 || o.x > cam.x + VW + 240) continue;
+    g.save();
+    g.translate(Math.round(o.x), Math.round(o.y));
+    g.rotate(o.rot);
+    if (o.kind === 'tent'){
+      drawTentShape(g, 0, o.h * 0.5, o.w, o.h, o.a, o.b, o.d, 0, 0.35 + 0.2 * Math.sin(o.t * 0.5));
+      g.fillStyle = '#2c2116';
+      var fl = Math.round(Math.sin(o.t * 0.7) * 3);
+      g.fillRect(Math.round(o.w * 0.5), Math.round(o.h * 0.5) - 2, 10 + fl, 1);
+      g.fillRect(-Math.round(o.w * 0.5) - 9, Math.round(o.h * 0.5) - 2, 9, 1);
+    } else {
+      drawPine(g, 0, o.h * 0.40, o.h, o.c1, o.c2, o.c3, 0);
+      drawRootClump(g, 0, o.h * 0.40);
+    }
+    g.restore();
   }
 }
 
@@ -1213,6 +1420,7 @@ function step(){
   updatePlayer();
   updateCamera();
   updateWind();
+  updateWindProps();
   updateSpawns();
   updateEnemies();
   updateProjectiles();
@@ -1271,7 +1479,8 @@ function drawFlashSprite(g, img, dx, dy, flip, alpha, w, h){
 /* ============================================================
    12. RENDER — BACKGROUND & WORLD
    ============================================================ */
-function drawPine(g, x, baseY, h, c1, c2, c3){
+function drawPine(g, x, baseY, h, c1, c2, c3, sway){
+  sway = sway || 0;
   x = Math.round(x);
   var trunkH = Math.round(h * 0.16);
   g.fillStyle = '#0a0d14'; g.fillRect(x - 2, baseY - trunkH - 4, 4, trunkH + 4);
@@ -1287,9 +1496,10 @@ function drawPine(g, x, baseY, h, c1, c2, c3){
       var f = yy / th;
       var half = Math.round(maxHalf * f);
       var y = Math.round(ty0 + yy);
+      var lean = Math.round(sway * clamp((baseY - y) / h, 0, 1));
       g.fillStyle = (t % 2 === 0) ? c1 : c2;
-      g.fillRect(x - half, y, half * 2 + 1, 2);
-      if (half > 3){ g.fillStyle = c3; g.fillRect(x - half, y, Math.max(2, half >> 1), 2); }
+      g.fillRect(x - half + lean, y, half * 2 + 1, 2);
+      if (half > 3){ g.fillStyle = c3; g.fillRect(x - half + lean, y, Math.max(2, half >> 1), 2); }
     }
   }
 }
@@ -1343,533 +1553,64 @@ function drawBackdrops(camX){
   }
 }
 
-function drawPineLayer(camX, par, list, baseY, hMul, c1, c2, c3){
-  for (var i = 0; i < list.length; i++){
-    var sx = list[i] - camX * par;
-    if (sx < -70 || sx > VW + 70) continue;
-    var h = Math.round((84 + hash(list[i] * 0.37) * 52) * hMul);
-    drawPine(ctx, sx, baseY, h, c1, c2, c3);
-  }
-}
-
-function drawTent(g, t){
-  var x = t.x, baseY = GROUND_Y;
-  // shadow
-  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - Math.round(t.w * 0.56), baseY - 3, Math.round(t.w * 1.12), 3);
-  for (var row = 0; row < t.h; row += 2){
-    var f = row / t.h;
-    var half = Math.round(t.w * 0.5 * (0.06 + 0.94 * f));
-    var y = baseY - t.h + row;
-    g.fillStyle = t.a; g.fillRect(x - half, y, half, 2);
-    g.fillStyle = t.b; g.fillRect(x, y, half, 2);
-  }
-  // ridge highlight
-  g.fillStyle = '#ffcf8a';
-  for (var r2 = 0; r2 < t.h; r2 += 4){
-    var f2 = r2 / t.h;
-    g.fillRect(x - Math.round(t.w * 0.04 * f2) - 1, baseY - t.h + r2, 2, 2);
-  }
-  // door
-  var dh = Math.round(t.h * 0.58), dw = Math.round(t.w * 0.13);
-  for (var row2 = 0; row2 < dh; row2 += 2){
-    var f3 = row2 / dh;
-    var half2 = Math.round(dw * f3) + 1;
-    g.fillStyle = t.d; g.fillRect(x + 6 - half2, baseY - dh + row2, half2 * 2, 2);
-  }
-  // guy lines
-  g.fillStyle = '#2c2116';
-  g.fillRect(x - Math.round(t.w * 0.62), baseY - 2, Math.round(t.w * 0.12), 1);
-  g.fillRect(x + Math.round(t.w * 0.50), baseY - 2, Math.round(t.w * 0.12), 1);
-}
-function drawCampfire(g, x, baseY, size, t, withSmoke){
-  // stone ring
-  for (var i = -2; i <= 2; i++){
-    if (i === 0) continue;
-    var sx = x + i * 8;
-    g.fillStyle = '#1a2234'; g.fillRect(sx - 4, baseY - 4, 8, 4);
-    g.fillStyle = '#2f3c56'; g.fillRect(sx - 4, baseY - 4, 4, 1);
-  }
-  // logs
-  g.fillStyle = '#3f2410'; g.fillRect(x - 11, baseY - 5, 22, 3);
-  g.fillStyle = '#6b3d1c'; g.fillRect(x - 9, baseY - 7, 14, 2);
-  g.fillStyle = '#8a5226'; g.fillRect(x - 6, baseY - 9, 9, 2);
-  // flames
-  var cols = ['#d94116', '#ff8a1f', '#ffc933', '#fff2a8'];
-  for (var lay = 0; lay < 4; lay++){
-    var hh = size * (1 - lay * 0.23);
-    var ww = size * 0.40 * (1 - lay * 0.22);
-    g.fillStyle = cols[lay];
-    for (var row = 0; row < hh; row += 2){
-      var f = row / hh;
-      var wob = Math.sin(t * 0.45 + row * 0.55 + lay * 1.7) * (0.5 + f * 1.8);
-      var half = ww * (1 - f) * (0.82 + 0.18 * Math.sin(t * 0.3 + row));
-      var y = baseY - 8 - row;
-      var w = Math.max(2, Math.round(half * 2));
-      g.fillRect(Math.round(x + wob - half), Math.round(y - 2), w, 2);
-    }
-  }
-}
-function drawPlatform(g, p){
-  var x = Math.round(p.x), y = Math.round(p.y), w = p.w;
-  g.fillStyle = '#080c16'; g.fillRect(x - 3, y + 10, w + 6, 5);
-  g.fillStyle = '#121927';
-  for (var i = 10; i < w - 8; i += 18){ g.fillRect(x + i, y + 12, 10, 8 + Math.round(hash(p.x + i) * 7)); }
-  g.fillStyle = '#1b2438'; g.fillRect(x, y + 2, w, 8);
-  g.fillStyle = '#0e1422'; g.fillRect(x, y + 8, w, 4);
-  g.fillStyle = '#36435e'; g.fillRect(x, y, w, 2);
-  g.fillStyle = '#55688c';
-  for (var j = 0; j < w; j += 8){ if (hash(j * 0.3 + p.x) > 0.5) g.fillRect(x + j, y, 5, 2); }
-  g.fillStyle = '#232f49';
-  for (var m = 6; m < w - 4; m += 14){ g.fillRect(x + m, y + 3, 8, 3); }
-  g.fillStyle = '#2a5a34';
-  for (var n = 0; n < w; n += 6){ if (hash(n * 1.1 + p.x * 0.1) > 0.55) g.fillRect(x + n, y + 2, 5, 2); }
-}
-function drawFence(g, x0, x1){
-  for (var x = x0; x <= x1; x += 24){
-    g.fillStyle = '#3a2817'; g.fillRect(x, GROUND_Y - 22, 4, 22);
-    g.fillStyle = '#63452a'; g.fillRect(x, GROUND_Y - 22, 1, 22);
-    g.fillStyle = '#2a1c10'; g.fillRect(x - 1, GROUND_Y - 24, 6, 2);
-  }
-  g.fillStyle = '#4e3620'; g.fillRect(x0, GROUND_Y - 16, x1 - x0 + 4, 2); g.fillRect(x0, GROUND_Y - 9, x1 - x0 + 4, 2);
-  g.fillStyle = '#6b4a2c'; g.fillRect(x0, GROUND_Y - 16, x1 - x0 + 4, 1); g.fillRect(x0, GROUND_Y - 9, x1 - x0 + 4, 1);
-}
-function drawBoulder(g, x, w, h, seed){
-  // shadow
-  g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x - Math.round(w * 0.55), GROUND_Y - 3, Math.round(w * 1.1), 3);
-  for (var row = 0; row < h; row += 2){
-    var f = row / h;
-    var half = Math.round(w * 0.5 * Math.pow(Math.sin(Math.PI * clamp(0.12 + f * 0.86, 0, 0.99)), 0.62) * (0.9 + 0.1 * hash(seed + row)));
-    var y = GROUND_Y - h + row;
-    g.fillStyle = '#1a2338'; g.fillRect(x - half, y, half * 2, 2);
-    g.fillStyle = '#33415f'; g.fillRect(x - half, y, Math.max(2, Math.round(half * 0.34)), 2);
-    if (f < 0.12) { g.fillStyle = '#3f5170'; g.fillRect(x - half, y, half * 2, 2); }
-  }
-}
-function drawSign(g, x){
-  g.fillStyle = '#3a2817'; g.fillRect(x - 2, GROUND_Y - 26, 4, 26);
-  g.fillStyle = '#6b4a2c'; g.fillRect(x - 16, GROUND_Y - 34, 32, 14);
-  g.fillStyle = '#8a6338'; g.fillRect(x - 16, GROUND_Y - 34, 32, 2);
-  g.fillStyle = '#f0d9a8'; g.font = '9px Galmuri11, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('황포', x, GROUND_Y - 26);
-}
-function drawGroundTile(g, camX){
-  var start = Math.floor(camX / 480) * 480;
-  for (var gx = start; gx < camX + VW + 480; gx += 480){
-    g.drawImage(GROUND.canvas, gx, GROUND_Y);
-  }
-}
-
-function drawWorld(camX){
-  var g = ctx;
-  g.save();
-  g.translate(-Math.round(camX), 0);
-
-  drawGroundTile(g, camX);
-
-  // boulders
-  for (var b = 0; b < BOULDERS.length; b++){
-    var bo = BOULDERS[b];
-    if (bo.x < camX - 90 || bo.x > camX + VW + 90) continue;
-    drawBoulder(g, bo.x, bo.w, bo.h, b * 11.3 + bo.x);
-  }
-  // fences
-  for (var f = 0; f < FENCES.length; f++){
-    var fn = FENCES[f];
-    if (fn[1] < camX - 40 || fn[0] > camX + VW + 40) continue;
-    drawFence(g, fn[0], fn[1]);
-  }
-  // tents
-  for (var t = 0; t < TENTS.length; t++){
-    var tn = TENTS[t];
-    if (tn.x < camX - 80 || tn.x > camX + VW + 80) continue;
-    drawTent(g, tn);
-  }
-  // campfires
-  for (var fc = 0; fc < FIRES.length; fc++){
-    var fr = FIRES[fc];
-    if (fr.x < camX - 50 || fr.x > camX + VW + 50) continue;
-    drawCampfire(g, fr.x, GROUND_Y, fr.s, timeF, true);
-  }
-  // signpost
-  if (camX > 2700) drawSign(g, 2862);
-
-  // platforms
-  for (var p = 0; p < PLATFORMS.length; p++){
-    var pl = PLATFORMS[p];
-    if (pl.x + pl.w < camX - 20 || pl.x > camX + VW + 20) continue;
-    drawPlatform(g, pl);
-  }
-
-  // crates
-  for (var c = 0; c < crates.length; c++){
-    var cr = crates[c];
-    if (cr.x < camX - 40 || cr.x > camX + VW + 40) continue;
-    if (cr.opened) continue;
-    var bob = Math.round(Math.sin(worldT * 0.07 + cr.x) * 1.5);
-    g.drawImage(IMG.crate, Math.round(cr.x - 16), GROUND_Y - 28 + bob);
-    // item hint above
-    var ib = Math.round(Math.sin(worldT * 0.09 + cr.x * 0.7) * 2);
-    var icon = cr.item === 'TORCH' ? IMG.flame_s1 : (cr.item === 'ARMOR' ? IMG.armor_1x : IMG.hammer_1x);
-    if (icon && icon.width){
-      g.fillStyle = 'rgba(6,10,20,0.55)';
-      g.fillRect(Math.round(cr.x) - 10, GROUND_Y - 62 + ib, 20, 15);
-      g.drawImage(icon, Math.round(cr.x - icon.width / 2), GROUND_Y - 61 + ib);
-    }
-  }
-
-  drawLightning(g, camX);
-  drawEnemies(g, camX);
-  drawBoss(g, camX);
-  drawPlayer(g);
-  drawProjectiles(g);
-  drawBossShots(g);
-  drawParticles(g, camX);
-  drawFloaters(g);
-
-  g.restore();
-}
-
-function drawLightning(g, camX){
-  if (!boss) return;
-  var b = boss;
-  if (b.mode === 'bolt_warn'){
-    var k = b.modeT / 54;
-    var blink = ((b.modeT >> 2) % 2) === 0;
-    for (var i = 0; i < bossCols.length; i++){
-      var c = bossCols[i];
-      if (c.x < camX - 20 || c.x > camX + VW + 20) continue;
-      var cx = Math.round(c.x);
-      // thin warning beam (always visible, brightens as strike nears)
-      g.fillStyle = 'rgba(130,210,255,' + (0.16 + 0.3 * k).toFixed(2) + ')';
-      g.fillRect(cx - 3, 0, 6, GROUND_Y);
-      g.fillStyle = 'rgba(200,240,255,' + (0.35 + 0.4 * k).toFixed(2) + ')';
-      g.fillRect(cx - 1, 0, 2, GROUND_Y);
-      // bright dashed flicker
-      if (blink){
-        g.fillStyle = 'rgba(235,250,255,0.85)';
-        for (var y = 2; y < GROUND_Y; y += 10) g.fillRect(cx - 2, y, 4, 5);
-      }
-      // ground target marker
-      g.fillStyle = blink ? '#bff0ff' : '#4fa8e0';
-      g.fillRect(cx - 9, GROUND_Y - 3, 18, 3);
-      g.fillStyle = '#ffffff';
-      if (blink) g.fillRect(cx - 3, GROUND_Y - 8, 6, 5);
-    }
-  } else if (b.mode === 'bolt_strike'){
-    b.modeT++;
-    // damage check
-    var pb = playerBox();
-    for (var i = 0; i < bossCols.length; i++){
-      var c = bossCols[i];
-      if (!c.hit && rectsOverlap(pb, { x: c.x - 7, y: 0, w: 14, h: GROUND_Y })){ hurtPlayer(c.x + (player.x < c.x ? 10 : -10)); c.hit = true; }
-    }
-    if (b.modeT >= 18){ b.mode = 'idle'; b.modeT = 0; }
-  } else if (b.mode === 'dash_in'){
-    b.modeT++;
-    if (b.modeT > 22){
-      var kk = Math.min(1, (b.modeT - 22) / 42);
-      b.x = b.baseX + (b.dashX - b.baseX) * easeIO(kk);
-      if (Math.random() < 0.5) particles.push({ kind:'smoke', x: b.x + rand(20, 50), y: GROUND_Y - rand(10, 90), vx: rand(1, 3), vy: rand(-0.4, 0.4), life: 16, max: 16, size: 6, col: '#8ea7c4' });
-      if (kk >= 1){ b.mode = 'dash_hover'; b.modeT = 0; }
-    }
-  } else if (b.mode === 'dash_hover'){
-    b.modeT++;
-    if (b.modeT >= 34){ b.mode = 'dash_back'; b.modeT = 0; }
-  } else if (b.mode === 'dash_back'){
-    b.modeT++;
-    var kb = Math.min(1, b.modeT / 46);
-    b.x = b.dashX + (b.baseX - b.dashX) * easeIO(kb);
-    if (kb >= 1){ b.x = b.baseX; b.mode = 'idle'; b.modeT = 0; }
-  } else if (b.mode === 'dying'){
-    b.modeT++;
-    b.expAcc++;
-    if (b.expAcc >= 5){
-      b.expAcc = 0;
-      var ex = b.x + rand(-44, 44), ey = GROUND_Y - 110 + rand(0, 104);
-      burst(ex, ey, 14, ['#ffffff', '#ffd23f', '#ff9f1c', '#e63946', '#7fe7ff'], { sp: 3.2, up: 3.0, size: 3, life: 22 });
-      particles.push({ kind:'smoke', x: ex, y: ey, vx: rand(-0.6, 0.6), vy: rand(-1.2, -0.4), life: 30, max: 30, size: 12, col: '#c9d3dc' });
-      flashA = Math.max(flashA, 0.28); shake(7, 14);
-      sfx.bossExplode();
-    }
-    if (b.modeT >= 112){ finishClear(); }
-  }
-
-  // boss shots
-  var pbox = playerBox();
-  for (var s = bossShots.length - 1; s >= 0; s--){
-    var sh = bossShots[s];
-    sh.x += sh.vx; sh.y += sh.vy; sh.vy += 0.012; sh.life--;
-    if (sh.life <= 0 || sh.x < cam.x - 20 || sh.y > GROUND_Y - 2 || sh.y < -20){
-      if (sh.y > GROUND_Y - 6) burst(sh.x, GROUND_Y - 3, 4, ['#ff9f1c', '#ffd23f', '#e63946'], { sp: 1.4, up: 1.2, size: 2 });
-      bossShots.splice(s, 1); continue;
-    }
-    if (!player.dead && rectsOverlap({ x: sh.x - 5, y: sh.y - 5, w: 10, h: 10 }, pbox)){
-      hurtPlayer(sh.x); bossShots.splice(s, 1);
-    }
-  }
-}
-
-function finishClear(){
-  if (state !== 'play') return;
-  var armorKept = player.armor === 1 && !player.dead;
-  if (armorKept) score += 1000;
-  var timeMs = Math.round(gameFrames * STEP_MS);
-  var prevScore = records.score, prevTime = records.time;
-  var newScore = score > prevScore;
-  var newTime = (prevTime == null) || (timeMs < prevTime);
-  if (newScore){ records.score = score; lsSet(LS_SCORE, score); }
-  if (newTime){ records.time = timeMs; lsSet(LS_TIME, timeMs); }
-  records.clears = (records.clears || 0) + 1; lsSet(LS_CLEARS, records.clears);
-  clearInfo = { score: score, timeMs: timeMs, armorKept: armorKept, newScore: newScore, newTime: newTime, clears: records.clears };
-  overT = 0;
-  if (boss) boss.mode = 'dead';
-  bossShots = [];
-  setState('clear');
-  sfx.fanfare();
-}
-
-function updateBossCols(){ /* damage handled in updateBoss */ }
-
-/* ---------- particles / rain ---------- */
-function updateParticles(){
-  for (var i = particles.length - 1; i >= 0; i--){
-    var q = particles[i];
-    q.life--;
-    if (q.life <= 0){ particles.splice(i, 1); continue; }
-    if (q.kind === 'debris'){
-      q.vy += 0.26; q.x += q.vx; q.y += q.vy; q.rot += q.vr;
-      if (q.y > GROUND_Y){ q.y = GROUND_Y; q.vy *= -0.42; q.vx *= 0.6; if (Math.abs(q.vy) < 0.9) q.vy = 0; }
-    } else if (q.kind === 'spark'){
-      q.vy += q.grav || 0; q.x += q.vx; q.y += q.vy;
-    } else if (q.kind === 'flame'){
-      q.x += q.vx; q.y += q.vy; q.vy -= 0.01;
-    } else if (q.kind === 'smoke'){
-      q.x += q.vx; q.y += q.vy; q.vy *= 0.97; q.size += 0.22;
-    } else if (q.kind === 'leaf'){
-      q.t = (q.t || 0) + 1; q.x += q.vx + Math.sin(q.t * 0.15) * 0.6; q.y += q.vy + Math.cos(q.t * 0.11) * 0.5;
-    }
-  }
-  for (var f = floaters.length - 1; f >= 0; f--){
-    var fl = floaters[f];
-    fl.life--; fl.y -= 0.45;
-    if (fl.life <= 0) floaters.splice(f, 1);
-  }
-}
-function updateRain(){
+function drawPineLayer(camX, par, list, baseY, hMul, c1, c2, c3, upArr){
   var wp = windPower();
-  var slant = wp > 0 ? 0.85 : 0.26;
-  for (var i = 0; i < rainDrops.length; i++){
-    var d = rainDrops[i];
-    d.y += d.sp; d.x -= d.sp * slant * 0.55;
-    if (d.y > VH + 8){ d.y = -8 - Math.random() * 20; d.x = Math.random() * (VW + 90); }
-    if (d.x < -12) d.x += VW + 90;
-  }
-}
-function ambientUpdate(){
-  // campfire embers
-  for (var i = 0; i < FIRES.length; i++){
-    var f = FIRES[i];
-    if (f.x < cam.x - 30 || f.x > cam.x + VW + 30) continue;
-    if (hash(worldT * 0.17 + i * 7.3) > 0.90){
-      particles.push({ kind:'spark', x: f.x + rand(-5, 5), y: GROUND_Y - 14 - rand(0, 20), vx: rand(-0.35, 0.35), vy: -rand(0.5, 1.3), grav: -0.006, life: 26 + Math.floor(rand(0, 22)), max: 48, col: Math.random() < 0.5 ? '#ffd23f' : '#ff8a2a', size: 2 });
-    }
-  }
-}
-
-/* ============================================================
-   10. STEP
-   ============================================================ */
-function step(){
-  timeF++;
-  if (state === 'pause'){ return; }
-  if (state === 'title'){
-    worldT++;
-    updateParticles(); updateRain(); ambientUpdate();
-    return;
-  }
-  if (state === 'gameover' || state === 'clear'){
-    overT++; worldT++;
-    updateParticles(); updateRain();
-    if (flashA > 0) flashA = Math.max(0, flashA - 0.03);
-    if (shakeT > 0) shakeT--;
-    return;
-  }
-  // ---- play ----
-  if (hitstop > 0){ hitstop--; if (shakeT > 0) shakeT--; return; }
-  worldT++; gameFrames++;
-  if (shakeT > 0) shakeT--;
-  if (flashA > 0) flashA = Math.max(0, flashA - 0.04);
-
-  updatePlayer();
-  updateCamera();
-  updateWind();
-  updateSpawns();
-  updateEnemies();
-  updateProjectiles();
-  updateCrates();
-  updateBoss();
-  updateParticles();
-  updateRain();
-  ambientUpdate();
-
-  if (!boss && player.x > CAM_MAX + 28) triggerBoss();
-}
-
-/* ============================================================
-   11. RENDER HELPERS
-   ============================================================ */
-function txt(g, s, x, y, size, color, outline, font, align, bold){
-  g.font = (bold ? '700 ' : '') + size + 'px ' + font;
-  g.textAlign = align || 'center';
-  g.textBaseline = 'middle';
-  if (outline){
-    g.fillStyle = outline;
-    var o = Math.max(1, Math.round(size / 12));
-    for (var dx = -o; dx <= o; dx++) for (var dy = -o; dy <= o; dy++){ if (dx || dy) g.fillText(s, x + dx, y + dy); }
-  }
-  g.fillStyle = color;
-  g.fillText(s, x, y);
-}
-function rrect(g, x, y, w, h, r){
-  g.beginPath();
-  g.moveTo(x + r, y);
-  g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
-  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
-  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
-  g.closePath();
-}
-function drawFlashSprite(g, img, dx, dy, flip, alpha, w, h){
-  var iw = img.width, ih = img.height;
-  if (w == null) w = iw;
-  if (h == null) h = ih;
-  if (iw > FC.width || ih > FC.height){ FC.width = Math.max(FC.width, iw); FC.height = Math.max(FC.height, ih); }
-  FX.globalCompositeOperation = 'source-over';
-  FX.clearRect(0, 0, iw, ih);
-  FX.drawImage(img, 0, 0);
-  FX.globalCompositeOperation = 'source-atop';
-  FX.fillStyle = 'rgba(255,255,255,' + alpha + ')';
-  FX.fillRect(0, 0, iw, ih);
-  FX.globalCompositeOperation = 'source-over';
-  if (flip){
-    g.save(); g.translate(dx + w, dy); g.scale(-1, 1); g.drawImage(FC, 0, 0, iw, ih, 0, 0, w, h); g.restore();
-  } else {
-    g.drawImage(FC, 0, 0, iw, ih, dx, dy, w, h);
-  }
-}
-
-/* ============================================================
-   12. RENDER — BACKGROUND & WORLD
-   ============================================================ */
-function drawPine(g, x, baseY, h, c1, c2, c3){
-  x = Math.round(x);
-  var trunkH = Math.round(h * 0.16);
-  g.fillStyle = '#0a0d14'; g.fillRect(x - 2, baseY - trunkH - 4, 4, trunkH + 4);
-  g.fillStyle = c1; g.fillRect(x + 1, baseY - trunkH - 4, 1, trunkH + 4);
-  var topY = baseY - h;
-  var tiers = 4;
-  var tierH = Math.round((h - trunkH - 4) / tiers);
-  for (var t = 0; t < tiers; t++){
-    var ty0 = topY + t * tierH * 0.84;
-    var th = tierH * 1.36;
-    var maxHalf = (h * 0.30) * (0.42 + t * 0.24);
-    for (var yy = 0; yy < th; yy += 2){
-      var f = yy / th;
-      var half = Math.round(maxHalf * f);
-      var y = Math.round(ty0 + yy);
-      g.fillStyle = (t % 2 === 0) ? c1 : c2;
-      g.fillRect(x - half, y, half * 2 + 1, 2);
-      if (half > 3){ g.fillStyle = c3; g.fillRect(x - half, y, Math.max(2, half >> 1), 2); }
-    }
-  }
-}
-function drawBackdrops(camX){
-  var g = ctx;
-  g.drawImage(SKY.canvas, 0, 0);
-  // stars
-  for (var i = 0; i < 64; i++){
-    var sx = Math.round(hash(i * 3.1 + 1.3) * VW);
-    var sy = Math.round(hash(i * 7.7 + 2.1) * 132 + 4);
-    var tw = 0.5 + 0.5 * Math.sin(timeF * 0.05 + i * 1.7);
-    g.fillStyle = 'rgba(205,228,255,' + (0.22 + 0.55 * tw).toFixed(2) + ')';
-    if (i % 6 === 0) g.fillRect(sx, sy, 2, 2); else g.fillRect(sx, sy, 1, 1);
-  }
-  // moon
-  var mx = 372 - camX * 0.045;
-  g.drawImage(MOON.canvas, Math.round(mx - 48), Math.round(44 - 48));
-  // distant hills
-  g.fillStyle = '#0c1a34';
-  g.beginPath(); g.moveTo(0, 180);
-  for (var x = 0; x <= VW; x += 8){
-    var wx = x + camX * 0.18;
-    var y = 158 + Math.sin(wx * 0.017) * 6 + Math.sin(wx * 0.007 + 2) * 5;
-    g.lineTo(x, y);
-  }
-  g.lineTo(VW, 180); g.closePath(); g.fill();
-  // sea
-  g.fillStyle = '#10294c'; g.fillRect(0, 164, VW, 76);
-  g.fillStyle = '#24507f'; g.fillRect(0, 164, VW, 2);
-  var cols = ['#153a63', '#1a4879', '#20588f', '#2a6ba6', '#337dbd'];
-  for (var k = 0; k < 5; k++){
-    var baseY = 170 + k * 12;
-    for (var xx = -8; xx < VW + 8; xx += 4){
-      var wx2 = xx + camX * (0.3 + k * 0.1);
-      var yo = Math.sin(wx2 * 0.05 + timeF * (0.035 + k * 0.012) + k * 1.9) * 2.0 + Math.sin(wx2 * 0.13 - timeF * 0.03) * 1.0;
-      g.fillStyle = cols[k];
-      g.fillRect(xx, Math.round(baseY + yo), 4, 6);
-      if (k >= 2){
-        var cap = Math.sin(wx2 * 0.07 + timeF * 0.06 + k * 2.3);
-        if (cap > 0.74){ g.fillStyle = '#bfe3f5'; g.fillRect(xx, Math.round(baseY + yo - 1), 4, 2); }
-      }
-    }
-  }
-  // moon reflection shimmer on sea
-  for (var ri = 0; ri < 12; ri++){
-    var ry = 172 + ri * 6;
-    var rw = Math.max(4, 26 - ri * 2);
-    var rx = mx - rw / 2 + Math.sin(timeF * 0.06 + ri * 1.3) * 4;
-    g.fillStyle = (ri + (timeF >> 4)) % 3 === 0 ? 'rgba(200,210,170,0.30)' : 'rgba(180,195,170,0.16)';
-    g.fillRect(Math.round(rx), ry, rw, 2);
-  }
-}
-
-function drawPineLayer(camX, par, list, baseY, hMul, c1, c2, c3){
+  var warnOn = wind.mode === 'warn' && state === 'play';
   for (var i = 0; i < list.length; i++){
     var sx = list[i] - camX * par;
     if (sx < -70 || sx > VW + 70) continue;
+    if (upArr && upArr[i] > 0) continue;          // 뽑혀 날아간 나무는 숨김
     var h = Math.round((84 + hash(list[i] * 0.37) * 52) * hMul);
-    drawPine(ctx, sx, baseY, h, c1, c2, c3);
+    var sway = 0;
+    if (warnOn){
+      var wk = clamp(1 - wind.t / 68, 0, 1);
+      sway = Math.sin(worldT * 0.8 + i * 1.7 + par * 5) * (1.5 + 5.5 * wk);
+    } else if (wp > 0){
+      sway = -(5 + 4 * Math.sin(worldT * 0.9 + i * 1.3));
+    }
+    drawPine(ctx, sx, baseY, h, c1, c2, c3, sway);
   }
 }
 
-function drawTent(g, t){
-  var x = t.x, baseY = GROUND_Y;
-  // shadow
-  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - Math.round(t.w * 0.56), baseY - 3, Math.round(t.w * 1.12), 3);
-  for (var row = 0; row < t.h; row += 2){
-    var f = row / t.h;
-    var half = Math.round(t.w * 0.5 * (0.06 + 0.94 * f));
-    var y = baseY - t.h + row;
-    g.fillStyle = t.a; g.fillRect(x - half, y, half, 2);
-    g.fillStyle = t.b; g.fillRect(x, y, half, 2);
+function drawTentShape(g, x, baseY, w, h, a, b, d, sway, flap){
+  sway = sway || 0; flap = flap || 0;
+  var hh = h * (1 - flap * 0.12);          // 강풍에 눌려 낮아짐
+  var k = hh / h;
+  for (var row = 0; row < h; row += 2){
+    var f = row / h;
+    var half = Math.round(w * 0.5 * (0.06 + 0.94 * f) * (1 + flap * 0.12 * (f - 0.35)));
+    var y = Math.round(baseY - hh + row * k);
+    var lean = Math.round(sway * (1 - f));
+    g.fillStyle = a; g.fillRect(x - half + lean, y, half, 2);
+    g.fillStyle = b; g.fillRect(x + lean, y, half, 2);
   }
   // ridge highlight
   g.fillStyle = '#ffcf8a';
-  for (var r2 = 0; r2 < t.h; r2 += 4){
-    var f2 = r2 / t.h;
-    g.fillRect(x - Math.round(t.w * 0.04 * f2) - 1, baseY - t.h + r2, 2, 2);
+  for (var r2 = 0; r2 < h; r2 += 4){
+    var f2 = r2 / h;
+    g.fillRect(x - Math.round(w * 0.04 * f2) - 1 + Math.round(sway * (1 - f2)), Math.round(baseY - hh + r2 * k), 2, 2);
   }
   // door
-  var dh = Math.round(t.h * 0.58), dw = Math.round(t.w * 0.13);
+  var dh = Math.round(h * 0.58), dw = Math.round(w * 0.13);
   for (var row2 = 0; row2 < dh; row2 += 2){
     var f3 = row2 / dh;
     var half2 = Math.round(dw * f3) + 1;
-    g.fillStyle = t.d; g.fillRect(x + 6 - half2, baseY - dh + row2, half2 * 2, 2);
+    g.fillStyle = d; g.fillRect(x + 6 - half2 + Math.round(sway * (1 - f3) * 0.8), Math.round(baseY - dh * k + row2 * k), half2 * 2, 2);
   }
-  // guy lines
+  // guy lines (팩 줄): 강풍엔 오른쪽 줄이 뽑혀 펄럭
   g.fillStyle = '#2c2116';
-  g.fillRect(x - Math.round(t.w * 0.62), baseY - 2, Math.round(t.w * 0.12), 1);
-  g.fillRect(x + Math.round(t.w * 0.50), baseY - 2, Math.round(t.w * 0.12), 1);
+  g.fillRect(x - Math.round(w * 0.62), Math.round(baseY) - 2, Math.round(w * 0.12), 1);
+  if (flap > 0.05){
+    g.fillRect(x + Math.round(w * 0.48), Math.round(baseY) - 3 - Math.round(flap * 5), Math.round(w * 0.12), 1);
+  } else {
+    g.fillRect(x + Math.round(w * 0.50), Math.round(baseY) - 2, Math.round(w * 0.12), 1);
+  }
+}
+function drawTent(g, t, sway, flap){
+  var x = t.x, baseY = GROUND_Y;
+  var sh = Math.round((sway || 0) * 0.35);
+  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - Math.round(t.w * 0.56) + sh, baseY - 3, Math.round(t.w * 1.12), 3);
+  drawTentShape(g, x, baseY, t.w, t.h, t.a, t.b, t.d, sway, flap);
 }
 function drawCampfire(g, x, baseY, size, t, withSmoke){
   // stone ring
@@ -1968,11 +1709,23 @@ function drawWorld(camX){
     if (fn[1] < camX - 40 || fn[0] > camX + VW + 40) continue;
     drawFence(g, fn[0], fn[1]);
   }
-  // tents
+  // tents (경고 때 펄럭, 돌풍 때 날아감)
+  var wNow = windPower();
+  var warnNow = wind.mode === 'warn' && state === 'play';
   for (var t = 0; t < TENTS.length; t++){
     var tn = TENTS[t];
+    if (tn.away) continue;
     if (tn.x < camX - 80 || tn.x > camX + VW + 80) continue;
-    drawTent(g, tn);
+    var tSway = 0, tFlap = 0;
+    if (warnNow){
+      var wk = clamp(1 - wind.t / 68, 0, 1);
+      tSway = Math.sin(worldT * 0.8 + t * 2.1) * (2 + 5 * wk);
+      tFlap = 0.30 + 0.35 * wk + 0.18 * Math.abs(Math.sin(worldT * 0.95 + t));
+    } else if (wNow > 0){
+      tSway = -4 + Math.sin(worldT * 1.1 + t) * 2.5;
+      tFlap = 0.72 + 0.22 * Math.abs(Math.sin(worldT * 1.35 + t));
+    }
+    drawTent(g, tn, tSway, tFlap);
   }
   // campfires
   for (var fc = 0; fc < FIRES.length; fc++){
@@ -2007,6 +1760,7 @@ function drawWorld(camX){
     }
   }
 
+  drawWindDebris(g);
   drawLightning(g, camX);
   drawEnemies(g, camX);
   drawBoss(g, camX);
@@ -2137,6 +1891,51 @@ function drawBoss(g, camX){
   }
 }
 
+// 스프라이트별 얼굴(눈) 중심 — 강풍 때 손으로 가릴 위치
+var FACE_ANCHOR = {
+  hero_idle: [18, 12], hero_run: [23, 11], hero_throw: [23, 11], hero_jump: [24, 10],
+  thermal_throw: [23, 11], thermal_panic: [27, 12], thermal_shock: [31, 11]
+};
+function drawHeroOverlays(g, img, iw, ih, ch, crouched, coverFace, bare){
+  function R(x, y, w, h, col){
+    g.fillStyle = col;
+    g.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+  }
+  if (crouched){
+    // 땅에 붙은 그림자(발바닥 고정)
+    R(2, ch - 2, iw - 4, 2, 'rgba(0,0,0,0.45)');
+    // 굽힌 무릎(앞쪽 = 오른쪽) + 앞으로 모은 부츠
+    R(iw * 0.565 + 1, ch - 13, 6, 7, '#0b1018');
+    R(iw * 0.565, ch - 12, 8, 5, '#0b1018');
+    R(iw * 0.565 + 1, ch - 12, 6, 5, '#1c2740');
+    R(iw * 0.565 + 1, ch - 12, 6, 1.5, '#2c3f63');
+    R(iw * 0.57 + 1.5, ch - 6, 10, 2.5, '#0b1018');
+    R(iw * 0.55, ch - 4, 13, 4, '#0b1018');
+    R(iw * 0.57 + 2.5, ch - 5.5, 8, 2, '#6b4a2c');
+    R(iw * 0.55 + 1, ch - 3.5, 11, 2.5, '#6b4a2c');
+    R(iw * 0.57 + 2.5, ch - 5.5, 8, 1, '#8a6338');
+    R(iw * 0.55 + 1, ch - 1.5, 11, 1.5, '#3a2414');
+  }
+  if (coverFace && img.__n && FACE_ANCHOR[img.__n]){
+    var fa = FACE_ANCHOR[img.__n];
+    var cx = fa[0], cy = fa[1];
+    var sleeve = bare ? ['#eef5fd', '#b7d2ec', '#7fa3c4'] : ['#2d85be', '#1b4c87', '#0c1d33'];
+    // 아래팔(소매) 대각선: 어깨 → 얼굴 앞 손목
+    for (var i = 0; i < 6; i++) R(cx + 5 + i, cy + 3 + i, 4, 4, '#0b1018');
+    for (var j = 0; j < 6; j++) R(cx + 5.5 + j, cy + 3.5 + j, 3, 3, (j % 2 === 0) ? sleeve[0] : sleeve[1]);
+    // 손(피부)로 얼굴 눈 부분만 가림
+    R(cx - 7, cy - 4, 13, 8, '#0b1018');
+    R(cx - 6, cy - 3, 11, 6, '#f1ae7a');
+    R(cx - 6, cy - 3, 11, 1.5, '#f7c990');
+    R(cx - 6, cy + 2, 11, 1.5, '#a37b56');
+    R(cx - 2, cy - 2, 1, 5, '#935533');
+    R(cx + 1, cy - 2, 1, 5, '#935533');
+    // 손목 소매 커프스
+    R(cx + 3, cy - 1, 5, 6, '#0b1018');
+    R(cx + 3.5, cy - 0.5, 4, 5, sleeve[1]);
+    R(cx + 3.5, cy - 0.5, 4, 1.5, sleeve[0]);
+  }
+}
 function drawPlayer(g){
   var p = player;
   if (!p) return;
@@ -2155,26 +1954,47 @@ function drawPlayer(g){
 
   var img;
   var moving = Math.abs(p.vx) > 0.35;
+  var wp = windPower();
+  var gustOn = wp > 0 && state === 'play';
+  var crouched = !!p.crouch && p.onGround;
+  var bare = p.armor <= 0;
   if (p.armor > 0){
-    if (!p.onGround) img = IMG.hero_jump;
-    else if (p.ducking) img = IMG.hero_idle;
+    if (crouched) img = IMG.hero_idle;
+    else if (!p.onGround) img = IMG.hero_jump;
     else if (p.attackAnim > 0) img = IMG.hero_throw;
     else if (moving) img = (Math.floor(timeF / 7) % 2 === 0) ? IMG.hero_run : IMG.hero_throw;
     else img = IMG.hero_idle;
   } else {
     if (p.hurtT > 0) img = IMG.thermal_shock;
+    else if (crouched) img = IMG.thermal_panic;
     else if (!p.onGround) img = IMG.thermal_panic;
     else if (p.attackAnim > 0) img = IMG.thermal_throw;
     else if (moving) img = (Math.floor(timeF / 6) % 2 === 0) ? IMG.thermal_panic : IMG.thermal_throw;
     else img = IMG.thermal_throw;
   }
-  var dx = Math.round(p.x - img.width / 2), dy = Math.round(p.y - img.height);
   var flip = p.facing < 0;
-  if (flip){
-    g.save(); g.translate(dx + img.width, dy); g.scale(-1, 1); g.drawImage(img, 0, 0); g.restore();
-  } else {
-    g.drawImage(img, dx, dy);
+  var iw = img.width, ih = img.height;
+  var ch = crouched ? Math.round(ih * 0.66) : ih;
+
+  // 강풍: 바람을 맞으며 몸을 앞으로 숙이고 버팀 / 앉아 버틸 땐 뒤로 젖혀 버팀
+  var ang = 0;
+  if (gustOn){
+    if (crouched) ang = (p.facing > 0 ? 0.06 : -0.05) + Math.sin(timeF * 2.4) * 0.018 * wp;
+    else ang = (p.facing > 0 ? 0.17 : -0.055) * (0.65 + 0.35 * wp) + Math.sin(timeF * 1.9) * 0.025;
   }
+
+  g.save();
+  g.translate(Math.round(p.x), Math.round(p.y));      // 발바닥 고정
+  if (ang) g.rotate(ang);
+  if (flip) g.scale(-1, 1);
+  var ox = -iw / 2;
+  if (crouched) g.drawImage(img, 0, 0, iw, ih, Math.round(ox), -ch, iw, ch);
+  else g.drawImage(img, Math.round(ox), -ih);
+  g.save();
+  g.translate(Math.round(ox), -ch);
+  drawHeroOverlays(g, img, iw, ih, ch, crouched, gustOn && !crouched, bare);
+  g.restore();
+  g.restore();
 }
 
 function drawProjectiles(g){
@@ -2267,17 +2087,25 @@ function drawWeather(){
     g.moveTo(d.x, d.y); g.lineTo(d.x - slant * d.len, d.y + d.len);
   }
   g.stroke();
-  if (wp > 0){
-    // gust streaks
-    g.strokeStyle = 'rgba(220,238,255,0.22)';
-    g.lineWidth = 1;
-    g.beginPath();
-    for (var s = 0; s < 12; s++){
-      var y = 30 + hash(s * 4.1) * 200;
-      var x = VW + 60 - ((timeF * (8 + s % 3) + s * 97) % (VW + 160));
-      g.moveTo(x, y); g.lineTo(x + 26, y);
+  var warnOn2 = wind.mode === 'warn' && state === 'play';
+  if (wp > 0 || warnOn2){
+    // gust streaks: 돌풍 땐 두 겹으로 세차게, 경고 땐 옅게 예고
+    var nS = wp > 0 ? 26 : 12;
+    var spd = wp > 0 ? 1.9 : 0.85;
+    for (var pass = 0; pass < 2; pass++){
+      if (wp <= 0 && pass === 1) break;
+      g.strokeStyle = pass === 0 ? (wp > 0 ? 'rgba(220,238,255,0.24)' : 'rgba(200,225,250,0.13)') : 'rgba(255,255,255,0.36)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (var s = 0; s < nS; s++){
+        var y = 28 + hash(s * 4.1 + pass * 9.7) * 204;
+        var len = 18 + hash(s * 7.3) * 22 + (wp > 0 ? 12 : 0);
+        var x = VW + 80 - ((timeF * (8 + (s % 3) * 3) * spd + s * 97 + pass * 41) % (VW + 240));
+        g.moveTo(x, y); g.lineTo(x + len, y);
+        if (pass === 1) { g.moveTo(x + 34, y + 3); g.lineTo(x + 34 + len * 0.6, y + 3); }
+      }
+      g.stroke();
     }
-    g.stroke();
   }
 }
 function drawForeground(){
@@ -2383,7 +2211,7 @@ function drawTitleOverlay(){
   g.fillStyle = '#2a3f68'; g.fillRect(0, 142, VW, 1); g.fillRect(0, 217, VW, 1);
   if ((timeF >> 4) % 2 === 0) txt(g, 'PRESS START', VW / 2, 160, 11, '#ffffff', '#000000', F_EN);
   txt(g, '화면을 탭하거나 START 버튼', VW / 2, 184, 11, '#ffd23f', '#000000', F_KR);
-  txt(g, '← → 이동 · ↓ 숙이기 · Z 점프 · X 공격 · C 무기교체', VW / 2, 202, 10, '#cfe2ff', '#000000', F_KR);
+  txt(g, '← → 이동 · ↓ 앉기(강풍 버티기) · Z 점프 · X 공격 · C 교체', VW / 2, 202, 10, '#cfe2ff', '#000000', F_KR);
 
   var recStr = 'HI ' + pad6(records.score);
   if (records.time != null) recStr += '  BEST ' + fmtTime(records.time);
@@ -2473,8 +2301,8 @@ function render(){
   }
   drawBackdrops(camX);
   // pine layers
-  drawPineLayer(camX, 0.5, PINES_BACK, 234, 1.0, '#08150f', '#0b1c14', '#123024');
-  drawPineLayer(camX, 0.82, PINES_FRONT, 240, 1.15, '#0c2118', '#0f2a1e', '#1c4630');
+  drawPineLayer(camX, 0.5, PINES_BACK, 234, 1.0, '#08150f', '#0b1c14', '#123024', pineUpB);
+  drawPineLayer(camX, 0.82, PINES_FRONT, 240, 1.15, '#0c2118', '#0f2a1e', '#1c4630', pineUpF);
 
   if (state === 'title'){
     // decorative hero standing by the tent
@@ -2545,8 +2373,17 @@ window.__OTG = {
       px: player ? Math.round(player.x) : 0, py: player ? Math.round(player.y) : 0, camx: Math.round(cam.x),
       enemies: enemies.length, bossHp: boss ? boss.hp : null, bossMode: boss ? boss.mode : null,
       wind: wind.mode, windExtra: wind.extraT, timeF: timeF, gameFrames: gameFrames, proj: projectiles.length,
-      overT: overT, weapons: player ? player.weapons.join('/') : '', iframe: player?player.iframe:0, dead: player?player.dead:false, deathT: player?player.deathT:0, hitstop: hitstop };
+      overT: overT, weapons: player ? player.weapons.join('/') : '', iframe: player?player.iframe:0, dead: player?player.dead:false, deathT: player?player.deathT:0, hitstop: hitstop,
+      crouch: player ? !!player.crouch : false, ph: player ? player.h : 0, vx: player ? Math.round(player.vx * 100) / 100 : 0,
+      gust: windPower(), debris: windDebris.length, debrisKinds: windDebris.map(function(o){ return o.kind; }).join(','),
+      tentsAway: TENTS.filter(function(t){ return !!t.away; }).length,
+      pinesUp: pineUpB.filter(function(v){ return v > 0; }).length + pineUpF.filter(function(v){ return v > 0; }).length };
   },
+  windGust: function(t){ wind.mode = 'gust'; wind.t = t || 156; wind.nextIn = 99999; },
+  windWarn: function(){ wind.mode = 'warn'; wind.t = 68; wind.nextIn = 99999; },
+  windCalm: function(){ wind.mode = 'calm'; wind.t = 0; wind.nextIn = 99999; wind.extraT = 0; },
+  windExtra: function(t){ wind.extraT = t == null ? 150 : t; },
+  setDown: function(on){ input.down = !!on; },
   step: function(n){ for (var i = 0; i < (n || 1); i++) step(); },
   records: function(){ return records; },
   clearNow: function(){ if (boss){ boss.hp = 1; hitBoss(1); } }
