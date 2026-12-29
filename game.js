@@ -8,8 +8,10 @@
 var VW = 480, VH = 270;                // 현재 뷰포트(가상 해상도) — 가로/데스크톱 480×270, 세로 폰은 동적
 var PORTRAIT = false;                  // v5: 세로 레이아웃(CSS 풀필) 모드 여부
 var FILL = false;                      // v5: 뷰가 270보다 세로로 길게 확장된 상태(viewOY>0) — HUD 좌표 보정용
-var viewOY = 0;                        // v5: 설계 270 밴드를 아래로 내리는 오프셋(=VH-270) = 위쪽으로 확장된 밤하늘 높이
+var viewOY = 0;                        // v6: 설계 270 밴드를 아래로 내리는 오프셋 — 세로: max(0, VH-270-GROUND_LIFT), 가로: 0 (= 위쪽으로 확장된 밤하늘 높이)
 var SKY_TOP = 0;                       // v5: 화면 맨 위의 월드 y (= -viewOY)
+var GROUND_LIFT = 60;                  // v6: 세로 모바일에서만 월드(땅·주인공·보스·텐트·소나무…)를 위로 올리는 높이(px) — 그 아래 60px가 지하 지층
+var LIFT = 0;                          // v6: 실제 적용된 지면 올림(px) = 화면 맨 아래에 드러난 지하 지층 높이 (가로 0, 세로 60)
 var GROUND_Y = 238;
 var HUD_H = 26;
 var WORLD_W = 3300;
@@ -70,7 +72,8 @@ function applyLayout(){
     nvw = 480; nvh = 270;
   }
   VW = nvw; VH = nvh;
-  viewOY = VH - 270;
+  viewOY = wide ? 0 : Math.max(0, VH - 270 - GROUND_LIFT);   // v6: 가로/데스크톱은 0 그대로, 세로는 지면을 60px 올린 만큼 확장 하늘이 줄어듦
+  LIFT = Math.max(0, VH - 270 - viewOY);                     // v6: 올라간 지면 높이 = 아래에 드러나는 지하 지층 높이
   FILL = viewOY > 0;
   SKY_TOP = -viewOY;
   CAM_MAX = WORLD_W - VW;
@@ -271,6 +274,7 @@ for (var ii = 0; ii < IMG_LIST.length; ii++){
 var SKY = { canvas: null };
 var MOON = { canvas: null };
 var GROUND = { canvas: null };
+var UG = { canvas: null };             // v6: 지하 지층 타일(480×64) — 흙 타일 아래 60px를 채운다
 var FC = document.createElement('canvas'); FC.width = 140; FC.height = 140;
 var FX = FC.getContext('2d');
 FX.imageSmoothingEnabled = false;
@@ -351,6 +355,111 @@ function buildPrerenders(){
     }
   }
   GROUND.canvas = tc;
+  buildUnderground();
+}
+
+/* v6: 지하 지층 프리렌더(480×64). 흙 타일 아래(GROUND_Y+32)부터 캔버스 맨 아래까지 깔리는 60px 지층 —
+   땅 타일과 같은 480px 주기라 카메라 cam.x에 1:1로 함께 스크롤된다.
+   · 윗층(0~26px): 짙은 황토·갈색 흙(#352115~#24150d) + 2px 그리드 픽셀 자갈·돌멩이
+   · 경계(26~34px): 8px 블록마다 각지게 층 지는 암반 윗면(빛 받은 흙빛 면 → 그늘진 틈)
+   · 아래층(34~58px): 더 어두운 현무암(#21150f~#160f0c) + 2px/4px 각진 도트 바위 실루엣·균열
+   · 맨 아래 2px: 컨트롤러 영역과 분리하는 은은한 그림자(#0d0a09) */
+function buildUnderground(){
+  var c = document.createElement('canvas'); c.width = 480; c.height = 64;
+  var g = c.getContext('2d');
+  var H = 60;
+  // ---- 1) 황토 흙층 ----
+  g.fillStyle = '#2c1a10'; g.fillRect(0, 0, 480, 40);
+  for (var y = 0; y < 40; y += 2){
+    for (var x = 0; x < 480; x += 2){
+      var h = hash(x * 0.113 + y * 0.317 + 41.3);
+      if (h < 0.10) g.fillStyle = '#24150d';
+      else if (h < 0.19) g.fillStyle = '#352115';
+      else if (h > 0.965) g.fillStyle = '#3e2919';
+      else continue;
+      g.fillRect(x, y, 2, 2);
+    }
+  }
+  g.fillStyle = 'rgba(14,9,6,0.42)'; g.fillRect(0, 0, 480, 2);      // 땅 타일과 맞닿는 윗 2px 이음매 정리
+
+  // ---- 2) 흙 속 자갈·돌멩이 (2px 그리드 · 8px 정렬 → 타일 이음매 안전) ----
+  for (var i = 0; i < 26; i++){
+    var bx = Math.floor(hash(i * 7.13 + 1.9) * 59) * 8;
+    var by = 5 + Math.floor(hash(i * 3.71 + 5.2) * 7) * 2;            // 5..17px
+    var kind = hash(i * 9.4 + 2.2);
+    var pw = kind < 0.34 ? 4 : (kind < 0.74 ? 6 : 8);
+    var ph = kind < 0.50 ? 4 : 6;
+    g.fillStyle = '#150e09'; g.fillRect(bx + 1, by + ph, pw, 2);       // 아래 그림자
+    g.fillStyle = '#3f2818'; g.fillRect(bx, by + 2, pw, ph - 2);       // 몸체
+    g.fillStyle = '#5c3c26'; g.fillRect(bx + 1, by, pw - 2, 2);        // 윗면
+    g.fillStyle = '#7a5334'; g.fillRect(bx + 2, by, Math.max(2, pw - 6), 1);   // 하이라이트 도트
+    g.fillStyle = '#22150d'; g.fillRect(bx, by + ph - 1, pw, 1);       // 밑면 어두운 면
+  }
+
+  // ---- 3) 암반 경계 — 8px 블록마다 26~34px 깊이의 각진 층리 ----
+  var edges = [];
+  for (var eb = 0; eb < 60; eb++){
+    var ev = 29 + Math.round(Math.sin(eb * 0.42 + 1.1) * 3) + (hash(eb * 1.37 + 3.3) < 0.5 ? 0 : 2);
+    edges.push(clamp(ev, 26, 34));
+  }
+  for (var eb2 = 0; eb2 < 60; eb2++){
+    var ex = eb2 * 8, e = edges[eb2];
+    g.fillStyle = '#1c120e'; g.fillRect(ex, e, 8, 64 - e);            // 현무암 바탕
+    g.fillStyle = '#3a271a'; g.fillRect(ex, e, 8, 2);                 // 암반 윗면(빛 받은 흙빛)
+    g.fillStyle = '#120c09'; g.fillRect(ex, e + 2, 8, 2);             // 그 아래 그늘진 틈
+  }
+  // 현무암 결(2px 셀)
+  for (var y2 = 24; y2 < 58; y2 += 2){
+    for (var x2 = 0; x2 < 480; x2 += 2){
+      if (y2 < edges[x2 >> 3] + 3) continue;
+      var h2 = hash(x2 * 0.131 + y2 * 0.293 + 77.7);
+      if (h2 < 0.10) g.fillStyle = '#241710';
+      else if (h2 < 0.19) g.fillStyle = '#150e0b';
+      else if (h2 > 0.97) g.fillStyle = '#2a1c15';
+      else continue;
+      g.fillRect(x2, y2, 2, 2);
+    }
+  }
+
+  // ---- 4) 간헐적인 각진 도트 바위 실루엣 (계단형 · 8/12/16px) ----
+  for (var r = 0; r < 8; r++){
+    var rx = Math.floor(hash(r * 5.71 + 9.3) * 118) * 4;
+    var rw = 8 + Math.floor(hash(r * 2.93 + 4.4) * 3) * 4;            // 8/12/16
+    var rh = 4 + Math.floor(hash(r * 6.17 + 1.2) * 3) * 2;            // 4/6/8
+    if (rx + rw > 480) rx = 480 - rw;
+    var ry = 36 + Math.floor(hash(r * 8.41 + 6.6) * ((54 - rh - 36) / 2 + 1)) * 2;
+    if (ry < edges[rx >> 3] + 4) ry = edges[rx >> 3] + 4;
+    var rows = rh / 2;
+    for (var ri = 0; ri < rows; ri++){                                 // ri=0 바닥 → 위로 계단처럼 좁아짐
+      var inset = Math.min(rw / 2 - 2, ri * 2);
+      var rw2 = rw - inset * 2;
+      var ry2 = ry + rh - 2 - ri * 2;
+      if (ri === rows - 1){ g.fillStyle = '#4a3425'; g.fillRect(rx + inset, ry2, rw2, 2); g.fillStyle = '#6b4a31'; g.fillRect(rx + inset + 1, ry2, rw2 - 2, 1); }
+      else if (ri === 0){ g.fillStyle = '#100b08'; g.fillRect(rx, ry2, rw, 2); g.fillRect(rx + 4, ry2 + 2, rw - 8, 1); }
+      else { g.fillStyle = '#30221a'; g.fillRect(rx + inset, ry2, rw2, 2); g.fillStyle = '#44301f'; g.fillRect(rx + inset, ry2, rw2, 1); }
+    }
+  }
+  // 2px/4px 각진 도트 (암반 속 밝은·어두운 자갈)
+  for (var d2 = 0; d2 < 34; d2++){
+    var dx2 = Math.floor(hash(d2 * 3.31 + 8.8) * 238) * 2;
+    var dy2 = 36 + Math.floor(hash(d2 * 6.63 + 2.4) * 10) * 2;
+    g.fillStyle = hash(d2 * 9.1 + 0.7) < 0.55 ? '#2c1e16' : '#0f0a08';
+    g.fillRect(dx2, dy2, 2, 2);
+    if (hash(d2 * 4.4 + 1.1) < 0.4) g.fillRect(dx2 + 2, dy2, 2, 2);
+  }
+  // 균열 (2px 폭 지그재그)
+  for (var k2 = 0; k2 < 9; k2++){
+    var cx2 = Math.floor(hash(k2 * 4.13 + 2.7) * 118) * 4 + 2;
+    var cy2 = 36 + Math.floor(hash(k2 * 7.77 + 5.1) * 7) * 2;
+    var cl = 3 + Math.floor(hash(k2 * 1.7 + 0.4) * 3);
+    g.fillStyle = '#0f0a08';
+    for (var s2 = 0; s2 < cl; s2++) g.fillRect(cx2 + ((s2 & 1) ? 2 : 0), cy2 + s2 * 2, 2, 2);
+  }
+
+  // ---- 5) 맨 아래 컨트롤러 경계 — 은은한 2px 그림자 ----
+  g.fillStyle = '#17100c'; g.fillRect(0, 56, 480, 2);
+  g.fillStyle = '#0d0a09'; g.fillRect(0, 58, 480, 6);
+  UG.canvas = c;
 }
 
 /* ============================================================
@@ -2065,9 +2174,9 @@ function drawBackdrops(camX){
     }
   }
   drawNightSkyExtras(camX);
-  // moon — 가로는 기존 위치(372,44), 세로는 확장 하늘 위쪽(oy의 40% 높이)
+  // moon — 가로는 기존 위치(372,44), 세로는 확장 하늘 위쪽(oy의 40% 높이, 최소 66px — HUD·보스바·🔊/⏸ 아래로 고정)
   var mx = (oy > 0 ? VW * 0.78 : 372) - camX * 0.045;
-  var my = oy > 0 ? Math.round(oy * 0.40) : 44;
+  var my = oy > 0 ? Math.max(66, Math.round(oy * 0.40)) : 44;
   g.drawImage(MOON.canvas, Math.round(mx - 48), Math.round(my - 48));
   // distant hills
   g.fillStyle = '#0c1a34';
@@ -2244,12 +2353,24 @@ function drawGroundTile(g, camX){
     g.drawImage(GROUND.canvas, gx, GROUND_Y);
   }
 }
+function drawUnderground(g, camX){
+  // v6: 흙 타일 밑(GROUND_Y+32)부터 캔버스 맨 아래까지 — 땅과 같은 480px 주기로 카메라와 1:1 스크롤.
+  //     가로/데스크톱(LIFT=0)에선 아무것도 그리지 않는다.
+  if (LIFT <= 0 || !UG.canvas) return;
+  var top = GROUND_Y + 32;
+  var uh = Math.min(LIFT, UG.canvas.height);
+  var start = Math.floor(camX / 480) * 480;
+  for (var gx = start; gx < camX + VW + 480; gx += 480){
+    g.drawImage(UG.canvas, 0, 0, 480, uh, gx, top, 480, uh);
+  }
+}
 
 function drawWorld(camX){
   var g = ctx;
   g.save();
-  g.translate(-Math.round(camX), viewOY);   // v5: 월드 전체를 확장 하늘만큼 아래로 — 물리·좌표는 설계 그대로
+  g.translate(-Math.round(camX), viewOY);   // v6: 월드(땅·주인공·보스·텐트·소나무·파티클…) 전체를 viewOY만큼 아래로 — 물리·좌표는 설계 그대로
 
+  drawUnderground(g, camX);                 // v6: 타일보다 먼저 — 이음매를 흙 타일이 덮는다
   drawGroundTile(g, camX);
 
   // boulders
@@ -2746,14 +2867,16 @@ function drawWeather(){
 function drawForeground(){
   var g = ctx;
   g.fillStyle = '#04070e';
+  // v6: 월드와 함께 지면 끝(흙 타일 밑변)에 붙는다 — 가로에선 예전 그대로 화면 맨 아래(VH)
+  var fb = GROUND_Y + 32 + viewOY;
   // bottom-left bush/rock silhouette
   for (var i = 0; i < 5; i++){
     var w = 60 - i * 8;
-    g.fillRect(0, VH - 10 - i * 4, w, 4);
+    g.fillRect(0, fb - 10 - i * 4, w, 4);
   }
   for (var j = 0; j < 4; j++){
     var w2 = 54 - j * 9;
-    g.fillRect(VW - w2, VH - 8 - j * 4, w2, 4);
+    g.fillRect(VW - w2, fb - 8 - j * 4, w2, 4);
   }
 }
 
@@ -3040,6 +3163,9 @@ function render(){
   drawWorld(camX);
   g.restore();
 
+  // v6: 흔들림(shake)으로 월드가 몇 px 밀려도 캔버스 맨 아래 컨트롤러 경계 그림자 2px는 화면에 고정으로 보장
+  if (LIFT > 0){ g.fillStyle = '#0d0a09'; g.fillRect(0, VH - 2, VW, 2); }
+
   drawWeather();
   drawForeground();
   if (flashA > 0){
@@ -3100,11 +3226,11 @@ window.__OTG = {
   hurtBoss: function(d){ hitBoss(d == null ? 5 : d); },
   snapshot: function(){
     return { state: state, score: score, armor: player ? player.armor : null, weapon: player ? player.weapon : null,
-      vw: VW, vh: VH, oy: viewOY, portrait: PORTRAIT, fill: FILL, camMax: CAM_MAX, wide: document.body.classList.contains('wide'),
+      vw: VW, vh: VH, oy: viewOY, lift: LIFT, groundLift: GROUND_LIFT, portrait: PORTRAIT, fill: FILL, camMax: CAM_MAX, wide: document.body.classList.contains('wide'),
       px: player ? Math.round(player.x) : 0, py: player ? Math.round(player.y) : 0, camx: Math.round(cam.x),
       enemies: enemies.length, bossHp: boss ? boss.hp : null, bossMode: boss ? boss.mode : null,
       wind: wind.mode, windExtra: wind.extraT, timeF: timeF, gameFrames: gameFrames, proj: projectiles.length,
-      overT: overT, weapons: player ? player.weapons.join('/') : '', iframe: player?player.iframe:0, dead: player?player.dead:false, deathT: player?player.deathT:0, hitstop: hitstop,
+      overT: overT, weapons: player ? player.weapons.join('/') : '', iframe: player?player.iframe:0, dead: player?player.dead:false, deathT: player?player.deathT:0, hitstop: hitstop, shakeT: shakeT,
       introT: introT, launched: introFlags.launched, popped: introFlags.popped, shock: player ? player.introShock : 0, onGround: player ? player.onGround : true,
       bossEnraged: boss ? !!boss.enraged : false, bossMax: boss ? boss.maxhp : null, bossModeT: boss ? boss.modeT : 0, bossDebris: bossDebris.length, bossShots: bossShots.length, tornadoShots: bossShots.filter(function(o){ return o.kind === 'tornado'; }).length, skyBolts: 0, bossPatIdx: boss ? boss.patIdx : -1, idleDur: boss ? boss.idleDur : 0, torSecond: boss ? !!boss.torSecond : false, flashA: Math.round(flashA * 100) / 100,
       crouch: player ? !!player.crouch : false, ph: player ? player.h : 0, vx: player ? Math.round(player.vx * 100) / 100 : 0,
