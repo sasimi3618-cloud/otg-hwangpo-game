@@ -675,7 +675,7 @@ function updatePlayer(){
   // 강풍 밀림: 앉아 있으면(crouch) 전혀 밀리지 않고 그 자리에 버팀!
   if (gustOn && !p.crouch){
     if (!p.onGround){
-      p.x -= 0.26 * wp;                   // 점프 중엔 크게 밀림
+      p.x -= 0.40 * wp;                   // 점프 중엔 더 크게 밀림(지상 0.30보다 강함)
       p.vx -= 0.04 * wp;
       if (p.vx < -maxV) p.vx = -maxV;
     } else if (move === 0){
