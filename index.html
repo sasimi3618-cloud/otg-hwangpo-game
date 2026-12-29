@@ -67,7 +67,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#04060c;color:#e8eefc;
 .ghost-btn{min-height:44px;padding:0 16px;border-radius:12px;border:2px solid #2c4474;background:#101a30;color:#c7d7f5;font:700 13px Galmuri11,sans-serif}
 .ghost-btn.on{border-color:#ffd23f;color:#ffe9a8}
 body[data-state="play"] #actionBar{display:none}
-body:not([data-state="play"]) #padMain{display:none}
+body[data-state="intro"] #actionBar{display:none}
+body:not([data-state="play"]):not([data-state="intro"]) #padMain{display:none}
 body[data-state="title"] #btnPause{display:none}
 body.wide #stageWrap{max-width:min(94vw,calc(76dvh * 16 / 9));margin-top:6px}
 body.wide #pad{padding:4px 12px 8px;gap:4px;justify-content:flex-start}

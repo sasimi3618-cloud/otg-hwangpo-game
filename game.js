@@ -158,7 +158,7 @@ var AudioSys = (function(){
   }
   function bgmUpdate(stateStr){
     if (!ac || muted) return;
-    var on = (stateStr === 'title' || stateStr === 'play' || stateStr === 'clear');
+    var on = (stateStr === 'title' || stateStr === 'intro' || stateStr === 'play' || stateStr === 'clear');
     if (!on){ bgmNext = 0; return; }
     if (bgmNext < ac.currentTime) bgmNext = ac.currentTime + 0.06;
     var guard = 0;
@@ -188,6 +188,12 @@ var AudioSys = (function(){
     thunder: function(){ noise({d:0.55, v:0.4, ft:'lowpass', f:2600, f2:120}); tone({type:'sine', f:90, f2:34, d:0.5, v:0.4}); },
     bossHit: function(){ tone({type:'square', f:170, f2:110, d:0.06, v:0.14}); noise({d:0.05, v:0.12, f:3000, ft:'highpass'}); },
     bossExplode: function(){ noise({d:0.45, v:0.34, f:1400, f2:80, ft:'lowpass'}); tone({type:'sine', f:110, f2:32, d:0.45, v:0.36}); },
+    blade: function(){ noise({d:0.16, v:0.11, ft:'highpass', f:2600, f2:900, q:1.1}); tone({type:'triangle', f:1400, f2:520, d:0.12, v:0.1}); },
+    toss: function(){ noise({d:0.18, v:0.12, ft:'bandpass', f:500, f2:1300, q:1.3}); tone({type:'triangle', f:180, f2:320, d:0.14, v:0.1}); },
+    thud: function(){ noise({d:0.14, v:0.18, ft:'lowpass', f:700, f2:120}); tone({type:'sine', f:120, f2:48, d:0.14, v:0.22}); },
+    roar: function(){ tone({type:'sawtooth', f:150, f2:60, d:0.55, v:0.24}); tone({type:'square', f:75, f2:40, d:0.5, v:0.16}); noise({d:0.4, v:0.16, ft:'lowpass', f:900, f2:180, t:0.05}); },
+    suck: function(){ noise({d:0.9, v:0.18, ft:'bandpass', f:1500, f2:280, q:2.2}); tone({type:'triangle', f:380, f2:120, d:0.7, v:0.1}); },
+    rageBolt: function(){ noise({d:0.4, v:0.3, ft:'lowpass', f:3200, f2:140}); tone({type:'sawtooth', f:220, f2:60, d:0.3, v:0.12}); },
     fanfare: function(){ var seq=[72,76,79,84,79,84,88,91]; for(var i=0;i<seq.length;i++) tone({type:'square', f:N(seq[i]), d:0.14, v:0.16, t:i*0.11}); tone({type:'triangle', f:220, d:0.9, v:0.16}); },
     gameover: function(){ var seq=[57,53,50,45]; for(var i=0;i<seq.length;i++) tone({type:'triangle', f:N(seq[i]), d:0.26, v:0.22, t:i*0.24}); }
   };
@@ -204,7 +210,7 @@ var sfx = AudioSys.sfx;
    ============================================================ */
 var IMG = {};
 var IMG_LIST = ['hero_idle','hero_run','hero_jump','hero_throw','thermal_shock','thermal_panic','thermal_throw',
-  'tornado','mosquito','crow','boss','peg','peg_1x','flame_0','flame_1','flame_2','flame_s1','hammer','hammer_1x',
+  'tornado','mosquito','crow','boss_wind_p1','boss_wind_p2','peg','peg_1x','flame_0','flame_1','flame_2','flame_s1','hammer','hammer_1x',
   'crate','armor','armor_1x','ember','leaf'];
 var imgLoaded = 0;
 for (var ii = 0; ii < IMG_LIST.length; ii++){
@@ -345,7 +351,7 @@ var PINES_FRONT = [30, 74, 120, 820, 864, 908, 1620, 1664, 1708, 2420, 2464, 250
 /* ============================================================
    7. GAME STATE
    ============================================================ */
-var state = 'title';            // title | play | pause | gameover | clear
+var state = 'title';            // title | intro | play | pause | gameover | clear
 var timeF = 0;                  // global frame counter (animations)
 var worldT = 0;                 // advances in title/play
 var gameFrames = 0;             // frames of active play (for clear time)
@@ -376,6 +382,13 @@ var fireEmberAcc = 0;
 var windDebris = [];             // 강풍에 날아가는 텐트·소나무
 var pineUpB = [], pineUpF = [];  // 뽑혀 나간 소나무 인덱스별 숨김 카운트다운
 var gustPrev = false, gustFrame = 0;
+var introT = 0;                  // 오프닝 컷씬 경과 프레임
+var introFlags = { launched: false, popped: false };
+var bossDebris = [];             // 보스가 던지는 텐트·소나무 (피격 판정 있음)
+var skyBolts = [];               // 분노 연출용 하늘 번개
+var INTRO_T = { SHAKE: 54, LAUNCH: 90, POP: 138, END: 180 };
+var BOSS_AX = 52;                // 보스 스프라이트 몸통 중심 x (그리기 앵커)
+var BOSS_HP = 32;
 var TENT_COLS = [
   ['#e07a1f', '#a85016', '#2c1408'], ['#8a9a33', '#5c6b1f', '#1c220c'],
   ['#d9432a', '#9c2a18', '#2a0c06'], ['#3d7fbf', '#255a8f', '#0c1c30'],
@@ -387,7 +400,7 @@ function makePlayer(){
     x: 46, y: GROUND_Y, w: 14, h: 28, vx: 0, vy: 0, facing: 1, onGround: true, coyote: 0,
     ducking: false, armor: 1, iframe: 0, hurtT: 0, dead: false, deathT: 0, deadVx: 0, deadVy: 0, deadX: 0, deadY: 0,
     weapon: 'PEG', weapons: ['PEG'], cool: 0, attackAnim: 0, torchCd: 0, torchAnim: 0, dropT: 0,
-    crouch: false, braceShown: false
+    crouch: false, braceShown: false, introShock: 0
   };
 }
 
@@ -398,7 +411,8 @@ function resetWorld(){
   player = makePlayer();
   enemies = []; projectiles = []; particles = []; floaters = [];
   crates = CRATE_DEFS.map(function(c){ return { x: c.x, item: c.item, opened: false }; });
-  boss = null; bossShots = []; bossCols = [];
+  boss = null; bossShots = []; bossCols = []; bossDebris = []; skyBolts = [];
+  introT = 0; introFlags = { launched: false, popped: false };
   wind = { mode: 'calm', t: 0, nextIn: 250, extraT: 0 };
   windDebris = []; gustPrev = false; gustFrame = 0;
   pineUpB = PINES_BACK.map(function(){ return 0; }); pineUpF = PINES_FRONT.map(function(){ return 0; });
@@ -446,6 +460,30 @@ function startGame(){
   setState('play');
   if (elems.btnPause) elems.btnPause.textContent = 'II';
 }
+/* ---- 오프닝 컷씬: 텐트 안에서 자다가 돌풍에 텐트가 날아가는 3초 (타이틀 START 에서만) ---- */
+function startIntro(){
+  resetWorld();
+  introT = 0;
+  introFlags = { launched: false, popped: false };
+  setState('intro');
+  if (elems.btnPause) elems.btnPause.textContent = 'II';
+}
+function finishIntro(skipped){
+  if (state !== 'intro') return;
+  var tn = TENTS[0];
+  if (!skipped && !introFlags.launched && tn){ tn.away = true; tn.respawnT = 0; }
+  if (player){
+    player.x = tn ? tn.x : 150; player.y = GROUND_Y; player.vx = 0; player.vy = 0; player.onGround = true;
+    player.crouch = false; player.ducking = false; player.h = 28; player.introShock = 0; player.facing = 1;
+  }
+  cam.x = 0;
+  wind.mode = 'calm'; wind.t = 0; wind.nextIn = 250; wind.extraT = 0;
+  input.left = input.right = input.down = input.jump = input.atk = false;
+  input.jumpPress = false; input.atkPress = false; input.swapPress = false; input.jumpBuf = 0;
+  setState('play');
+  if (elems.btnPause) elems.btnPause.textContent = 'II';
+}
+function skipIntro(){ finishIntro(true); }
 function goTitle(){
   resetWorld();
   cam.x = TITLE_CAM;
@@ -456,7 +494,8 @@ function requestPause(){
   else if (state === 'pause'){ setState('play'); }
 }
 function primaryAction(){
-  if (state === 'title'){ startGame(); }
+  if (state === 'title'){ startIntro(); }
+  else if (state === 'intro'){ skipIntro(); }
   else if (state === 'gameover' || state === 'clear'){ startGame(); }
   else if (state === 'pause'){ setState('play'); }
 }
@@ -476,12 +515,20 @@ window.addEventListener('keydown', function(e){
   var code = e.code;
   if (code === 'KeyP' || code === 'Escape'){
     e.preventDefault();
-    if (!e.repeat){ if (state === 'play' || state === 'pause') requestPause(); else if (state !== 'title') secondaryAction(); }
+    if (!e.repeat){
+      if (state === 'play' || state === 'pause') requestPause();
+      else if (state === 'intro') skipIntro();
+      else if (state !== 'title') secondaryAction();
+    }
     return;
   }
   if (code === 'KeyM'){ if (!e.repeat) toggleSound(); return; }
   if (state === 'title'){
-    if ((code === 'Enter' || code === 'Space' || code === 'KeyZ' || code === 'KeyX') && !e.repeat){ e.preventDefault(); startGame(); }
+    if ((code === 'Enter' || code === 'Space' || code === 'KeyZ' || code === 'KeyX') && !e.repeat){ e.preventDefault(); startIntro(); }
+    return;
+  }
+  if (state === 'intro'){
+    if (!e.repeat){ e.preventDefault(); skipIntro(); }
     return;
   }
   if (state === 'gameover' || state === 'clear'){
@@ -517,7 +564,9 @@ window.addEventListener('blur', function(){
   if (state === 'play') setState('pause');
 });
 document.addEventListener('visibilitychange', function(){
-  if (document.hidden && state === 'play') setState('pause');
+  if (!document.hidden) return;
+  if (state === 'play') setState('pause');
+  else if (state === 'intro') skipIntro();
 });
 
 /* touch buttons */
@@ -529,6 +578,7 @@ Array.prototype.forEach.call(touchBtns, function(btn){
     AudioSys.unlock();
     try { btn.setPointerCapture(ev.pointerId); } catch (err) {}
     btn.classList.add('on');
+    if (state === 'intro'){ skipIntro(); return; }
     if (act === 'left') input.left = true;
     else if (act === 'right') input.right = true;
     else if (act === 'down') input.down = true;
@@ -555,7 +605,8 @@ Array.prototype.forEach.call(touchBtns, function(btn){
 cv.addEventListener('pointerdown', function(e){
   e.preventDefault();
   AudioSys.unlock();
-  if (state === 'title'){ startGame(); }
+  if (state === 'title'){ startIntro(); }
+  else if (state === 'intro'){ skipIntro(); }
   else if (state === 'pause'){ setState('play'); }
   else if ((state === 'gameover' || state === 'clear') && overT > 20){ startGame(); }
 });
@@ -583,7 +634,7 @@ function bossHittable(){
   return !!boss && boss.mode !== 'enter' && boss.mode !== 'warning' && boss.mode !== 'dying' && boss.mode !== 'dead';
 }
 function bossBox(){
-  return { x: boss.x - 44, y: GROUND_Y - 110, w: 88, h: 100 };
+  return { x: boss.x - 46, y: GROUND_Y - 114, w: 92, h: 106 };
 }
 function enemyBox(e){
   if (e.type === 'tornado') return { x: e.x - 8, y: e.y - 28, w: 16, h: 28 };
@@ -1015,6 +1066,19 @@ function drawWindDebris(g){
       var fl = Math.round(Math.sin(o.t * 0.7) * 3);
       g.fillRect(Math.round(o.w * 0.5), Math.round(o.h * 0.5) - 2, 10 + fl, 1);
       g.fillRect(-Math.round(o.w * 0.5) - 9, Math.round(o.h * 0.5) - 2, 9, 1);
+    } else if (o.kind === 'swirl'){
+      // 하늘로 솟는 거대 소용돌이
+      var r = o.r || 16;
+      for (var si = 0; si < 3; si++){
+        var rr = r * (1 - si * 0.26);
+        var a0 = o.t * 0.30 + si * 1.3;
+        g.fillStyle = si === 0 ? '#58d6ff' : (si === 1 ? '#bff6ff' : '#ffffff');
+        for (var k = 0; k < 9; k++){
+          var aa = a0 + k * 0.62;
+          var f = 1 - k * 0.06;
+          g.fillRect(Math.round(Math.cos(aa) * rr * f), Math.round(Math.sin(aa) * rr * 0.55 * f) + si * 3, 3, 2);
+        }
+      }
     } else {
       drawPine(g, 0, o.h * 0.40, o.h, o.c1, o.c2, o.c3, 0);
       drawRootClump(g, 0, o.h * 0.40);
@@ -1174,12 +1238,86 @@ function openCrate(c){
   }
 }
 
-/* ---------- boss ---------- */
+/* ---------- 오프닝 컷씬 (intro) ---------- */
+function updateIntro(){
+  introT++;
+  worldT++;
+  if (shakeT > 0) shakeT--;
+  if (flashA > 0) flashA = Math.max(0, flashA - 0.04);
+  if (introT === INTRO_T.SHAKE){
+    // 0.9초: 갑자기 돌풍 — HUD 19M/S 경고, 텐트가 미친 듯이 흔들리기 시작
+    wind.mode = 'gust'; wind.t = 118; wind.nextIn = 99999; wind.extraT = 0;
+    sfx.gust(); shake(6, 24);
+  }
+  updateWind();
+  updateIntroProps();
+  updateParticles();
+  updateRain();
+  ambientUpdate();
+}
+function updateIntroProps(){
+  var tn = TENTS[0];
+  // 0.0~0.9초: 텐트 안 랜턴 불빛 + Zzz
+  if (introT < INTRO_T.SHAKE && (introT % 18) === 8){
+    floaters.push({ x: tn.x + 12 + rand(-12, 12), y: GROUND_Y - tn.h - 4, text: 'Zzz', col: '#cfe2ff', font: 'en', life: 44, max: 44 });
+  }
+  // 0.9~1.5초: 텐트 흔들림 — 팩이 뽑히는 스파크·흙먼지
+  if (introT >= INTRO_T.SHAKE && introT < INTRO_T.LAUNCH){
+    if ((introT % 3) === 0){
+      var side = ((introT % 6) === 0) ? -1 : 1;
+      particles.push({ kind:'spark', x: tn.x + side * rand(tn.w * 0.45, tn.w * 0.62), y: GROUND_Y - rand(1, 5), vx: side * rand(0.6, 1.8), vy: -rand(0.6, 1.8), grav: 0.08, life: 12 + Math.floor(Math.random() * 8), max: 20, col: Math.random() < 0.5 ? '#ffe27a' : '#ffffff', size: 2 });
+      particles.push({ kind:'debris', x: tn.x + side * tn.w * 0.55, y: GROUND_Y - 2, vx: side * rand(0.5, 1.4), vy: -rand(1.0, 2.0), rot: rand(0, 6), vr: rand(-0.3, 0.3), life: 30, max: 30, col: Math.random() < 0.5 ? '#6b4a2c' : '#3a2c1c', size: 2 });
+    }
+    if ((introT % 12) === 0) sfx.hit();
+  }
+  // 1.5초: 주황 텐트가 빙글빙글 돌며 왼쪽 위 하늘로 날아간다
+  if (introT === INTRO_T.LAUNCH && !introFlags.launched){
+    introFlags.launched = true;
+    tn.away = true; tn.respawnT = -480;     // 오프닝에서 날아간 텐트는 한참 뒤에 다시 세워짐
+    windDebris.push({ kind:'tent', x: tn.x, y: GROUND_Y - tn.h / 2 - 6, w: tn.w, h: tn.h, a: tn.a, b: tn.b, d: tn.d,
+      vx: -3.3, vy: -3.6, vr: 0.21, rot: -0.05, t: 0 });
+    burst(tn.x - tn.w * 0.3, GROUND_Y - 2, 8, ['#ffe27a', '#ffffff', '#c9b48a'], { sp: 3.0, up: 2.6, size: 2 });
+    burst(tn.x + tn.w * 0.3, GROUND_Y - 2, 8, ['#ffe27a', '#ffffff', '#c9b48a'], { sp: 3.0, up: 2.6, size: 2 });
+    sfx.gust(); shake(8, 26);
+  }
+  // 날아가는 텐트 (intro 전용 물리)
+  for (var k = windDebris.length - 1; k >= 0; k--){
+    var o = windDebris[k];
+    o.t++; o.x += o.vx; o.y += o.vy;
+    o.vy += 0.016; if (o.vy > 0.9) o.vy = 0.9;
+    o.vx -= 0.012; if (o.vx < -4.6) o.vx = -4.6;
+    o.rot += o.vr + Math.sin(o.t * 0.18) * 0.006;
+    if (o.x < -260 || o.y > GROUND_Y + 70 || o.t > 340) windDebris.splice(k, 1);
+  }
+  // 2.3초: 놀란 주인공 펄쩍 튀어나오기
+  if (introT === INTRO_T.POP && !introFlags.popped){
+    introFlags.popped = true;
+    player.x = tn.x; player.y = GROUND_Y; player.vx = 0; player.vy = -6.6; player.onGround = false; player.facing = 1;
+    player.introShock = 40;
+    sfx.jump();
+    floater('내 텐트!!', player.x + 48, GROUND_Y - 62, '#ffd23f', 'kr');
+    for (var s = 0; s < 8; s++) particles.push({ kind:'smoke', x: player.x + rand(-9, 9), y: GROUND_Y - 2, vx: rand(-1.0, 1.0), vy: rand(-0.5, -0.1), life: 16, max: 16, size: 4, col: '#b9c8dc' });
+  }
+  // 튀어나온 뒤: 점프 물리만 (입력·바람 밀림 없음)
+  if (introFlags.popped && player){
+    if (!player.onGround){
+      player.vy += GRAV; player.y += player.vy;
+      if (player.y >= GROUND_Y){
+        player.y = GROUND_Y; player.vy = 0; player.onGround = true; player.introShock = 0;
+        for (var j = 0; j < 6; j++) particles.push({ kind:'smoke', x: player.x + rand(-8, 8), y: GROUND_Y - 1, vx: rand(-0.8, 0.8), vy: rand(-0.4, 0), life: 14, max: 14, size: 3, col: '#b9c8dc' });
+      }
+    }
+  }
+  if (introT >= INTRO_T.END){ finishIntro(false); }
+}
+
+/* ---------- boss: 1스테이지 최종보스 「바람의 괴물」 ---------- */
 function triggerBoss(){
   if (boss) return;
-  boss = { x: CAM_MAX + VW + 80, baseX: CAM_MAX + VW - 136, y: 0, hp: 30, maxhp: 30, flash: 0, hitCd: 0, t: 0,
-    mode: 'enter', modeT: 0, patIdx: -1, dashX: 0, dead: false, expAcc: 0 };
+  boss = { x: CAM_MAX + VW + 80, baseX: CAM_MAX + VW - 136, y: 0, hp: BOSS_HP, maxhp: BOSS_HP, flash: 0, hitCd: 0, t: 0,
+    mode: 'enter', modeT: 0, patIdx: -1, dead: false, expAcc: 0, enraged: false, gustBrace: false, tossCount: 0, swirlAcc: 0 };
   wind.mode = 'calm'; wind.t = 0; wind.extraT = 0;
+  bossDebris = []; skyBolts = [];
   sfx.boltWarn();
 }
 function hitBoss(dmg){
@@ -1187,23 +1325,50 @@ function hitBoss(dmg){
   boss.hp -= dmg; boss.flash = 8; boss.hitCd = 10;
   sfx.bossHit();
   if (boss.hp <= 0){
-    boss.hp = 0; boss.mode = 'dying'; boss.modeT = 0; boss.expAcc = 0;
+    boss.hp = 0; boss.mode = 'dying'; boss.modeT = 0; boss.expAcc = 0; boss.swirlAcc = 0;
+    bossShots = []; bossDebris = []; skyBolts = [];
     score += 5000; killCount++;
     floater('+5000', boss.x, GROUND_Y - 140, '#ffd23f', 'en');
     hitstop = 16; shake(12, 40); flashA = 0.5;
     sfx.bossExplode();
+    return;
+  }
+  if (!boss.enraged && boss.hp <= boss.maxhp * 0.5){ enterRage(); }
+}
+function enterRage(){
+  var b = boss;
+  b.enraged = true; b.mode = 'rage'; b.modeT = 0; b.patIdx = -1; b.gustBrace = false;
+  bossShots = []; bossDebris = [];
+  hitstop = 18; shake(11, 34); flashA = 0.62;
+  floater('분노!', b.x - 10, GROUND_Y - 152, '#ff5d5d', 'kr');
+  sfx.roar(); sfx.thunder();
+  skyBolts = [];
+  for (var i = 0; i < 4; i++){
+    skyBolts.push({ x: clamp(b.x - 40 - i * 78 + rand(-18, 18), cam.x + 24, cam.x + VW - 24), seed: Math.floor(Math.random() * 1000) });
   }
 }
 function easeIO(k){ return k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; }
 
-function startBossPattern(idx){
+var BOSS_P1_SEQ = ['gust_push', 'blade_fan', 'debris_toss'];
+var BOSS_P2_SEQ = ['gust_pull', 'blade_fan', 'debris_toss', 'bolt', 'gust_push', 'blade_fan', 'debris_toss', 'bolt'];
+var GUST_TELE = 54, GUST_ACTIVE = 104, BLADE_WIND = 34, TOSS_WIND = 28;
+
+function startBossPattern(name){
   var b = boss;
-  var enraged = b.hp <= b.maxhp * 0.4;
-  if (idx === 0){ b.mode = 'fan_wind'; b.modeT = 0; }
-  else if (idx === 1){
-    b.mode = 'bolt_warn'; b.modeT = 0;
+  b.modeT = 0; b.gustBrace = false;
+  if (name === 'gust_push' || name === 'gust_pull'){
+    b.mode = name;
+    sfx.gustWarn();
+    if (name === 'gust_push') floater('<< 30M/S 돌풍!', b.x - 34, GROUND_Y - 126, '#ff8a5c', 'kr');
+    else floater('흡입 >>!', b.x - 34, GROUND_Y - 126, '#7fe7ff', 'kr');
+  } else if (name === 'blade_fan'){
+    b.mode = 'blade_fan';
+  } else if (name === 'debris_toss'){
+    b.mode = 'debris_toss';
+  } else if (name === 'bolt'){
+    b.mode = 'bolt_warn';
     bossCols = [];
-    var n = enraged ? 5 : 4;
+    var n = 5;
     var base = clamp(player.x, cam.x + 22, cam.x + VW - 22);
     for (var i = 0; i < n; i++){
       var x = i === 0 ? base : clamp(base + rand(-96, 96), cam.x + 18, cam.x + VW - 18);
@@ -1214,25 +1379,42 @@ function startBossPattern(idx){
       bossCols.push({ x: x, hit: false });
     }
     sfx.boltWarn();
-  } else {
-    b.mode = 'dash_in'; b.modeT = 0;
-    b.dashX = cam.x + 150;
-    wind.extraT = 150;
-    sfx.gust();
   }
 }
-function fireFan(n){
+function fireBladeFan(n, enraged){
   var b = boss;
-  var ox = b.x - 20, oy = GROUND_Y - 62;
-  var enraged = b.hp <= b.maxhp * 0.4;
+  var ox = b.x + 30, oy = GROUND_Y - 84;
+  var aimY = (player && !player.dead) ? (player.y - 27) : (GROUND_Y - 27);
+  var baseA = Math.atan2(aimY - oy, (player ? player.x : cam.x + 120) - ox);
+  baseA = clamp(baseA, Math.PI - 0.55, Math.PI + 0.55);
+  var spread = enraged ? 0.34 : 0.24;
+  var sp = enraged ? 3.25 : 2.6;
   for (var i = 0; i < n; i++){
-    var a = Math.PI + (i - (n - 1) / 2) * 0.30;
-    var sp = (enraged ? 2.35 : 2.05) - Math.abs(i - (n - 1) / 2) * 0.07;
-    bossShots.push({ x: ox, y: oy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 0.45, life: 220 });
+    var a = baseA + ((n === 1) ? 0 : (i / (n - 1) - 0.5) * 2 * spread);
+    bossShots.push({ kind: 'blade', x: ox, y: oy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 240, rot: a });
   }
-  burst(ox, oy, 12, ['#ff9f1c', '#ffd23f', '#e63946', '#fff3b0'], { sp: 1.8, up: 1.6, size: 2 });
+  burst(ox, oy, 12, ['#bff6ff', '#ffffff', '#58d6ff'], { sp: 2.0, up: 1.6, size: 2 });
   shake(3, 10);
-  sfx.fire();
+  sfx.blade();
+}
+function tossDebris(){
+  var b = boss;
+  var isTent = (b.tossCount % 2) === 0;
+  b.tossCount++;
+  var x0 = b.x - 18, y0 = GROUND_Y - 92;
+  var targetX = clamp((player ? player.x : cam.x + 120) + rand(-34, 34), cam.x + 26, b.x - 70);
+  var T = b.enraged ? 50 : 60;
+  var gy = GROUND_Y - 10;
+  var g = 0.16;
+  var vy0 = (gy - y0 - 0.5 * g * T * T) / T;
+  var vx0 = (targetX - x0) / T;
+  if (isTent){
+    bossDebris.push({ kind: 'tent', x: x0, y: y0, vx: vx0, vy: vy0, w: 40, h: 28, a: '#e07a1f', b: '#a85016', d: '#2c1408', rot: rand(-0.2, 0.2), vr: rand(0.05, 0.11), t: 0, bounced: false, hitDone: false, grav: g });
+  } else {
+    bossDebris.push({ kind: 'pine', x: x0, y: y0, vx: vx0, vy: vy0, h: 46, rot: rand(-0.15, 0.15), vr: rand(0.08, 0.16), t: 0, bounced: false, hitDone: false, grav: g });
+  }
+  sfx.toss();
+  burst(x0, y0, 8, ['#cfe9ff', '#ffffff', '#8fa6c4'], { sp: 2.0, up: 1.8, size: 2 });
 }
 function strikeBolt(){
   flashA = 0.55; shake(6, 14);
@@ -1242,6 +1424,35 @@ function strikeBolt(){
     burst(c.x, GROUND_Y - 4, 10, ['#ffffff', '#7fe7ff', '#ffd23f'], { sp: 2.4, up: 2.6, size: 2 });
   }
 }
+function updateBossDebris(){
+  var pb = playerBox();
+  for (var i = bossDebris.length - 1; i >= 0; i--){
+    var o = bossDebris[i];
+    o.t++;
+    o.vy += o.grav; o.x += o.vx; o.y += o.vy; o.rot += o.vr;
+    var gy = GROUND_Y - (o.kind === 'tent' ? 8 : 6);
+    if (o.y >= gy){
+      o.y = gy;
+      if (!o.bounced){
+        o.bounced = true; o.vy = -Math.abs(o.vy) * 0.32; o.vx *= 0.5; o.vr *= 0.5;
+        sfx.thud(); shake(3, 8);
+        burst(o.x, GROUND_Y - 2, 8, ['#c9b48a', '#8fa6c4', '#ffffff'], { sp: 2.0, up: 1.6, size: 2 });
+        for (var q = 0; q < 4; q++) particles.push({ kind:'smoke', x: o.x + rand(-10, 10), y: GROUND_Y - 2, vx: rand(-0.8, 0.8), vy: rand(-0.4, -0.1), life: 16, max: 16, size: 4, col: '#9fb0c8' });
+      } else {
+        burst(o.x, o.y - 4, 10, ['#c9b48a', '#8fa6c4', '#e07a1f', '#ffffff'], { sp: 2.2, up: 2.0, size: 2 });
+        bossDebris.splice(i, 1); continue;
+      }
+    }
+    if (!o.hitDone && player && !player.dead){
+      var hw = o.kind === 'tent' ? 17 : 8, hh = o.kind === 'tent' ? 11 : 18;
+      if (rectsOverlap({ x: o.x - hw, y: o.y - hh, w: hw * 2, h: hh * 2 }, pb)){
+        o.hitDone = true;
+        hurtPlayer(o.x);
+      }
+    }
+    if (o.x < cam.x - 60 || o.t > 200){ bossDebris.splice(i, 1); }
+  }
+}
 
 function updateBoss(){
   if (!boss) return;
@@ -1249,7 +1460,7 @@ function updateBoss(){
   b.t++;
   if (b.flash > 0) b.flash--;
   if (b.hitCd > 0) b.hitCd--;
-  var enraged = b.hp <= b.maxhp * 0.4;
+  var enraged = b.enraged;
 
   if (b.mode === 'enter'){
     b.modeT++;
@@ -1262,41 +1473,66 @@ function updateBoss(){
     if (b.modeT >= 112){ b.mode = 'idle'; b.modeT = 0; b.patIdx = -1; }
   } else if (b.mode === 'idle'){
     b.modeT++;
-    if (b.modeT >= (enraged ? 26 : 50)){ b.patIdx = (b.patIdx + 1) % 3; startBossPattern(b.patIdx); }
-  } else if (b.mode === 'fan_wind'){
+    if (b.modeT >= (enraged ? 28 : 48)){
+      var seq = enraged ? BOSS_P2_SEQ : BOSS_P1_SEQ;
+      b.patIdx = (b.patIdx + 1) % seq.length;
+      startBossPattern(seq[b.patIdx]);
+    }
+  } else if (b.mode === 'gust_push' || b.mode === 'gust_pull'){
     b.modeT++;
-    if (b.modeT >= (enraged ? 38 : 46)){ fireFan(enraged ? 5 : 3); b.mode = 'fan_rec'; b.modeT = 0; }
-  } else if (b.mode === 'fan_rec'){
+    var push = (b.mode === 'gust_push');
+    if (b.modeT === GUST_TELE){
+      if (push) sfx.gust(); else sfx.suck();
+      shake(4, 18);
+    }
+    if (b.modeT > GUST_TELE && b.modeT <= GUST_TELE + GUST_ACTIVE && player && !player.dead){
+      if (player.crouch && player.onGround){
+        if (!b.gustBrace){ b.gustBrace = true; floater('버티기!', Math.max(cam.x + 40, player.x), player.y - 32, '#7fe7ff', 'kr'); }
+        if ((timeF % 4) === 0){
+          var side = Math.random() < 0.5 ? 1 : -1;
+          particles.push({ kind:'spark', x: player.x + side * rand(6, 11), y: player.y - rand(1, 5), vx: (push ? -1 : 1) * rand(0.7, 1.7) + (push ? -0.9 : 0.9), vy: rand(-0.5, -0.05), grav: -0.005, life: 10 + Math.floor(Math.random() * 6), max: 16, col: Math.random() < 0.5 ? '#cfe9ff' : '#ffffff', size: 1 });
+          if ((timeF % 8) === 0) particles.push({ kind:'smoke', x: player.x + rand(-6, 6), y: player.y - 1, vx: push ? -0.6 : 0.6, vy: -0.1, life: 10, max: 10, size: 3, col: '#8fa6c4' });
+        }
+      } else {
+        // 서 있거나 점프 중이면 강하게 밀리거나 보스 쪽으로 끌려간다 (앉으면 완전 고정 = delta 0)
+        var mag = (push ? 0.98 : 0.86) * (player.onGround ? 1 : 1.35);
+        if (push) player.x = Math.max(cam.x + 22, player.x - mag);
+        else player.x = Math.min(WORLD_W - 12, player.x + mag);
+      }
+    }
+    if (b.modeT > GUST_TELE && (timeF % 2) === 0){
+      if (push){
+        particles.push({ kind:'spark', x: b.x + 40 + rand(-10, 10), y: GROUND_Y - 90 + rand(-28, 28), vx: -rand(4.5, 7.0), vy: rand(-0.3, 0.3), grav: 0, life: 32, max: 34, col: Math.random() < 0.5 ? '#bff6ff' : '#ffffff', size: 1 });
+      } else {
+        particles.push({ kind:'spark', x: b.x - 120 + rand(-24, 24), y: GROUND_Y - 90 + rand(-28, 28), vx: rand(3.0, 5.5), vy: rand(-0.3, 0.3), grav: 0, life: 26, max: 34, col: Math.random() < 0.5 ? '#bff6ff' : '#ffffff', size: 1 });
+      }
+      if (Math.random() < 0.6) particles.push({ kind:'leaf', x: cam.x + (push ? VW + 8 : -8), y: 40 + Math.random() * 180, vx: (push ? -1 : 1) * (3.0 + Math.random() * 1.5), vy: rand(-0.3, 0.3), life: 110, t: Math.random() * 100, flip: Math.random() < 0.5 });
+    }
+    if (b.modeT >= GUST_TELE + GUST_ACTIVE){ b.mode = 'idle'; b.modeT = 0; }
+  } else if (b.mode === 'blade_fan'){
     b.modeT++;
-    if (b.modeT >= 28){ b.mode = 'idle'; b.modeT = 0; }
+    if (b.modeT === BLADE_WIND){ fireBladeFan(enraged ? 5 : 3, enraged); }
+    if (b.modeT >= BLADE_WIND + (enraged ? 26 : 32)){ b.mode = 'idle'; b.modeT = 0; }
+  } else if (b.mode === 'debris_toss'){
+    b.modeT++;
+    if (b.modeT === TOSS_WIND){ tossDebris(); }
+    if (enraged && b.modeT === TOSS_WIND + 26){ tossDebris(); }
+    if (b.modeT >= TOSS_WIND + (enraged ? 62 : 44)){ b.mode = 'idle'; b.modeT = 0; }
   } else if (b.mode === 'bolt_warn'){
     b.modeT++;
     if (b.modeT >= 54){ strikeBolt(); b.mode = 'bolt_strike'; b.modeT = 0; }
   } else if (b.mode === 'bolt_strike'){
     b.modeT++;
-    // damage check
     var pb = playerBox();
     for (var i = 0; i < bossCols.length; i++){
       var c = bossCols[i];
       if (!c.hit && rectsOverlap(pb, { x: c.x - 7, y: 0, w: 14, h: GROUND_Y })){ hurtPlayer(c.x + (player.x < c.x ? 10 : -10)); c.hit = true; }
     }
     if (b.modeT >= 18){ b.mode = 'idle'; b.modeT = 0; }
-  } else if (b.mode === 'dash_in'){
+  } else if (b.mode === 'rage'){
     b.modeT++;
-    if (b.modeT > 22){
-      var kk = Math.min(1, (b.modeT - 22) / 42);
-      b.x = b.baseX + (b.dashX - b.baseX) * easeIO(kk);
-      if (Math.random() < 0.5) particles.push({ kind:'smoke', x: b.x + rand(20, 50), y: GROUND_Y - rand(10, 90), vx: rand(1, 3), vy: rand(-0.4, 0.4), life: 16, max: 16, size: 6, col: '#8ea7c4' });
-      if (kk >= 1){ b.mode = 'dash_hover'; b.modeT = 0; }
-    }
-  } else if (b.mode === 'dash_hover'){
-    b.modeT++;
-    if (b.modeT >= 34){ b.mode = 'dash_back'; b.modeT = 0; }
-  } else if (b.mode === 'dash_back'){
-    b.modeT++;
-    var kb = Math.min(1, b.modeT / 46);
-    b.x = b.dashX + (b.baseX - b.dashX) * easeIO(kb);
-    if (kb >= 1){ b.x = b.baseX; b.mode = 'idle'; b.modeT = 0; }
+    if ((b.modeT % 16) === 1 && b.modeT < 70){ flashA = Math.max(flashA, 0.34); shake(5, 12); sfx.rageBolt(); }
+    if (b.modeT >= 84){ b.mode = 'idle'; b.modeT = 0; b.patIdx = -1; skyBolts = []; }
   } else if (b.mode === 'dying'){
     b.modeT++;
     b.expAcc++;
@@ -1308,22 +1544,40 @@ function updateBoss(){
       flashA = Math.max(flashA, 0.28); shake(7, 14);
       sfx.bossExplode();
     }
-    if (b.modeT >= 112){ finishClear(); }
+    // 하늘로 날아가는 거대 소용돌이 / 텐트 조각 폭죽
+    b.swirlAcc++;
+    if (b.swirlAcc >= 13 && b.modeT < 100){
+      b.swirlAcc = 0;
+      if (((b.modeT / 13) | 0) % 2 === 0){
+        windDebris.push({ kind: 'swirl', x: b.x + rand(-26, 26), y: GROUND_Y - rand(44, 100), r: 14 + Math.random() * 10, vx: rand(-1.4, 1.4), vy: -rand(4.2, 6.0), vr: (Math.random() < 0.5 ? -1 : 1) * rand(0.08, 0.16), rot: rand(0, 6), t: 0 });
+      } else {
+        var cc = TENT_COLS[Math.floor(Math.random() * TENT_COLS.length)];
+        windDebris.push({ kind: 'tent', x: b.x + rand(-30, 30), y: GROUND_Y - rand(30, 100), w: 56 + Math.random() * 18, h: 36 + Math.random() * 8, a: cc[0], b: cc[1], d: cc[2], vx: rand(-2.2, 2.2), vy: -rand(4.0, 5.6), vr: (Math.random() < 0.5 ? -1 : 1) * rand(0.10, 0.20), rot: rand(-0.6, 0.6), t: 0 });
+      }
+    }
+    if (b.modeT >= 118){ finishClear(); }
   }
 
-  // boss shots
+  // 보스 주변 도트 바람 스파크
+  if (b.mode !== 'dying' && b.mode !== 'dead' && (timeF % 6) === 0){
+    particles.push({ kind:'spark', x: b.x + 44 + rand(-16, 16), y: GROUND_Y - 96 + rand(-40, 24), vx: -rand(0.8, 2.2), vy: rand(-0.5, 0.5), grav: 0, life: 14 + Math.floor(Math.random() * 10), max: 24, col: Math.random() < 0.5 ? '#bff6ff' : '#ffffff', size: 1 });
+  }
+
+  // boss shots (바람 칼날)
   var pbox = playerBox();
   for (var s = bossShots.length - 1; s >= 0; s--){
     var sh = bossShots[s];
-    sh.x += sh.vx; sh.y += sh.vy; sh.vy += 0.012; sh.life--;
-    if (sh.life <= 0 || sh.x < cam.x - 20 || sh.y > GROUND_Y - 2 || sh.y < -20){
-      if (sh.y > GROUND_Y - 6) burst(sh.x, GROUND_Y - 3, 4, ['#ff9f1c', '#ffd23f', '#e63946'], { sp: 1.4, up: 1.2, size: 2 });
+    sh.x += sh.vx; sh.y += sh.vy; sh.life--;
+    if (sh.kind === 'blade'){ sh.rot = Math.atan2(sh.vy, sh.vx); }
+    if (sh.life <= 0 || sh.x < cam.x - 20 || sh.x > cam.x + VW + 40 || sh.y > GROUND_Y - 2 || sh.y < -20){
+      if (sh.y > GROUND_Y - 8) burst(sh.x, GROUND_Y - 3, 5, ['#bff6ff', '#ffffff', '#58d6ff'], { sp: 1.5, up: 1.3, size: 2 });
       bossShots.splice(s, 1); continue;
     }
-    if (!player.dead && rectsOverlap({ x: sh.x - 5, y: sh.y - 5, w: 10, h: 10 }, pbox)){
+    if (!player.dead && rectsOverlap({ x: sh.x - 6, y: sh.y - 6, w: 12, h: 12 }, pbox)){
       hurtPlayer(sh.x); bossShots.splice(s, 1);
     }
   }
+  updateBossDebris();
 }
 
 function finishClear(){
@@ -1340,7 +1594,7 @@ function finishClear(){
   clearInfo = { score: score, timeMs: timeMs, armorKept: armorKept, newScore: newScore, newTime: newTime, clears: records.clears };
   overT = 0;
   if (boss) boss.mode = 'dead';
-  bossShots = [];
+  bossShots = []; bossDebris = []; skyBolts = [];
   setState('clear');
   sfx.fanfare();
 }
@@ -1402,6 +1656,10 @@ function step(){
   if (state === 'title'){
     worldT++;
     updateParticles(); updateRain(); ambientUpdate();
+    return;
+  }
+  if (state === 'intro'){
+    updateIntro();
     return;
   }
   if (state === 'gameover' || state === 'clear'){
@@ -1556,13 +1814,16 @@ function drawBackdrops(camX){
 function drawPineLayer(camX, par, list, baseY, hMul, c1, c2, c3, upArr){
   var wp = windPower();
   var warnOn = wind.mode === 'warn' && state === 'play';
+  var bGust = (boss && (boss.mode === 'gust_push' || boss.mode === 'gust_pull') && boss.modeT > GUST_TELE) ? boss.mode : null;
   for (var i = 0; i < list.length; i++){
     var sx = list[i] - camX * par;
     if (sx < -70 || sx > VW + 70) continue;
     if (upArr && upArr[i] > 0) continue;          // 뽑혀 날아간 나무는 숨김
     var h = Math.round((84 + hash(list[i] * 0.37) * 52) * hMul);
     var sway = 0;
-    if (warnOn){
+    if (bGust){
+      sway = (bGust === 'gust_push' ? -1 : 1) * (4 + 3 * Math.sin(worldT * 0.9 + i * 1.3));
+    } else if (warnOn){
       var wk = clamp(1 - wind.t / 68, 0, 1);
       sway = Math.sin(worldT * 0.8 + i * 1.7 + par * 5) * (1.5 + 5.5 * wk);
     } else if (wp > 0){
@@ -1717,6 +1978,21 @@ function drawWorld(camX){
     if (tn.away) continue;
     if (tn.x < camX - 80 || tn.x > camX + VW + 80) continue;
     var tSway = 0, tFlap = 0;
+    if (state === 'intro' && t === 0){
+      // 오프닝: 텐트 0번 — 잔잔 → 흔들림(발사 직전까지)
+      if (introT < INTRO_T.SHAKE){
+        tSway = Math.sin(worldT * 0.25) * 0.7; tFlap = 0.05;
+      } else if (introT < INTRO_T.LAUNCH){
+        var sk = clamp((introT - INTRO_T.SHAKE) / (INTRO_T.LAUNCH - INTRO_T.SHAKE), 0, 1);
+        tSway = Math.sin(introT * 1.45) * (5 + 7 * sk);
+        tFlap = 0.35 + 0.45 * sk + 0.2 * Math.abs(Math.sin(introT * 1.9));
+      } else {
+        continue;
+      }
+      drawTent(g, tn, tSway, tFlap);
+      drawIntroLanternGlow(g, tn);
+      continue;
+    }
     if (warnNow){
       var wk = clamp(1 - wind.t / 68, 0, 1);
       tSway = Math.sin(worldT * 0.8 + t * 2.1) * (2 + 5 * wk);
@@ -1764,6 +2040,7 @@ function drawWorld(camX){
   drawLightning(g, camX);
   drawEnemies(g, camX);
   drawBoss(g, camX);
+  drawBossDebris(g);
   drawPlayer(g);
   drawProjectiles(g);
   drawBossShots(g);
@@ -1776,6 +2053,32 @@ function drawWorld(camX){
 function drawLightning(g, camX){
   if (!boss) return;
   var b = boss;
+  if (b.mode === 'rage'){
+    // 분노 연출: 하늘을 가로지르는 번개
+    var rt = b.modeT;
+    for (var sb = 0; sb < skyBolts.length; sb++){
+      var sbo = skyBolts[sb];
+      var phase = (rt + sb * 7) % 18;
+      if (phase > 7) continue;
+      var cx2 = Math.round(sbo.x);
+      var skyY = 150;
+      g.fillStyle = 'rgba(160,225,255,' + (0.30 + 0.14 * Math.sin(rt + sb)).toFixed(2) + ')';
+      g.fillRect(cx2 - 7, 0, 14, skyY);
+      g.fillStyle = '#ffffff';
+      var y0 = 0, seg = 0;
+      while (y0 < skyY){
+        var segH = 9 + Math.floor(hash(sbo.seed + seg * 3.1 + (rt >> 1)) * 19);
+        var sgn = (seg % 2 === 0) ? 1 : -1;
+        var off = Math.round(sgn * (4 + hash(sbo.seed * 0.7 + seg * 7.7 + (rt >> 2)) * 12));
+        g.fillRect(cx2 - 2 + off, y0, 5, Math.min(segH + 2, skyY - y0));
+        g.fillStyle = '#bfe9ff';
+        g.fillRect(cx2 - 5 + off, y0, 11, 2);
+        g.fillStyle = '#ffffff';
+        y0 += segH; seg++;
+      }
+    }
+    return;
+  }
   if (b.mode === 'bolt_warn'){
     var k = b.modeT / 54;
     var blink = ((b.modeT >> 2) % 2) === 0;
@@ -1806,15 +2109,15 @@ function drawLightning(g, camX){
       // jagged core
       g.fillStyle = '#ffffff';
       var y2 = 0;
-      var seg = 0;
+      var seg2 = 0;
       while (y2 < GROUND_Y){
-        var segH = 10 + Math.floor(hash(j * 13.7 + seg * 3.1 + (tt >> 1)) * 10);
-        var off = Math.round((hash(j * 5.3 + seg * 7.7 + tt) - 0.5) * 12);
-        g.fillRect(cx - 2 + off, y2, 5, Math.min(segH, GROUND_Y - y2));
+        var segH2 = 10 + Math.floor(hash(j * 13.7 + seg2 * 3.1 + (tt >> 1)) * 10);
+        var off2 = Math.round((hash(j * 5.3 + seg2 * 7.7 + tt) - 0.5) * 12);
+        g.fillRect(cx - 2 + off2, y2, 5, Math.min(segH2, GROUND_Y - y2));
         g.fillStyle = '#bfe9ff';
-        g.fillRect(cx - 5 + off, y2, 11, 2);
+        g.fillRect(cx - 5 + off2, y2, 11, 2);
         g.fillStyle = '#ffffff';
-        y2 += segH; seg++;
+        y2 += segH2; seg2++;
       }
       // ground flash
       g.fillStyle = 'rgba(255,255,255,' + (0.7 - tt * 0.03).toFixed(2) + ')';
@@ -1858,37 +2161,78 @@ function drawEnemies(g, camX){
   }
 }
 
+function drawBossDebris(g){
+  for (var i = 0; i < bossDebris.length; i++){
+    var o = bossDebris[i];
+    if (o.x < cam.x - 80 || o.x > cam.x + VW + 80) continue;
+    g.save();
+    g.translate(Math.round(o.x), Math.round(o.y));
+    g.rotate(o.rot);
+    if (o.kind === 'tent'){
+      g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(-o.w * 0.5, o.h * 0.5, o.w, 2);
+      drawTentShape(g, 0, o.h * 0.5, o.w, o.h, o.a, o.b, o.d, 0, 0.25 + 0.15 * Math.sin(o.t * 0.4));
+      g.fillStyle = '#2c2116';
+      g.fillRect(Math.round(o.w * 0.5), Math.round(o.h * 0.5) - 2, 8, 1);
+      g.fillRect(-Math.round(o.w * 0.5) - 7, Math.round(o.h * 0.5) - 2, 7, 1);
+    } else {
+      drawPine(g, 0, o.h * 0.42, o.h, '#0c2118', '#0f2a1e', '#1c4630', 0);
+      drawRootClump(g, 0, o.h * 0.42);
+    }
+    g.restore();
+  }
+}
 function drawBoss(g, camX){
   var b = boss;
   if (!b) return;
-  var img = IMG.boss;
+  var img = b.enraged ? IMG.boss_wind_p2 : IMG.boss_wind_p1;
+  if (!img || !img.width) return;
   var bob = Math.round(Math.sin(b.t * 0.055) * 3);
-  if (b.mode === 'dash_in' || b.mode === 'dash_hover' || b.mode === 'dash_back') bob = -6 + Math.round(Math.sin(b.t * 0.2) * 2);
-  if (b.mode === 'warning') { /* stays */ }
-  var dx = Math.round(b.x - img.width / 2);
-  var dy = Math.round(GROUND_Y - img.height + bob);
-  if (b.mode === 'dying'){
-    dy += Math.round(Math.abs(Math.sin(b.modeT * 0.45)) * 4);
-    if ((b.modeT >> 1) % 2 === 0) drawFlashSprite(g, img, dx, dy, false, 0.75);
-    else if (b.modeT % 6 < 4) g.drawImage(img, dx, dy);
-  } else if (b.flash > 0 && (b.flash >> 1) % 2 === 0){
-    drawFlashSprite(g, img, dx, dy, false, 0.8);
-  } else {
-    g.drawImage(img, dx, dy);
+  var tilt = Math.sin(b.t * 0.05) * 0.025;
+  if (b.mode === 'enter') tilt = Math.sin(b.modeT * 0.45) * 0.05;
+  else if (b.mode === 'warning') tilt = Math.sin(b.t * 0.5) * 0.03;
+  else if (b.mode === 'gust_push' || b.mode === 'gust_pull'){
+    var te = clamp(b.modeT / GUST_TELE, 0, 1);
+    if (b.modeT <= GUST_TELE) tilt = (b.mode === 'gust_push' ? 0.10 : -0.08) * te;          // 뒤로 젖혀 부채 모으기
+    else tilt = (b.mode === 'gust_push' ? -0.09 : 0.11) + Math.sin(b.t * 0.9) * 0.035;       // 앞으로 부채질
+  } else if (b.mode === 'blade_fan'){
+    tilt = b.modeT < BLADE_WIND ? -(b.modeT / BLADE_WIND) * 0.10 : -0.10 + ((b.modeT - BLADE_WIND) / 10) * 0.22;
+  } else if (b.mode === 'debris_toss'){
+    tilt = Math.sin(b.modeT * 0.25) * 0.05 - 0.06;
+  } else if (b.mode === 'rage'){
+    tilt = Math.sin(b.modeT * 0.75) * 0.07;
+  } else if (b.mode === 'dying'){
+    tilt = Math.sin(b.modeT * 1.3) * 0.09;
   }
-  // fan windup glow at brazier
-  if (b.mode === 'fan_wind'){
-    var k = b.modeT / 46;
-    var gx = Math.round(b.x - 20), gy = GROUND_Y - 62;
+  var dy = GROUND_Y;
+  if (b.mode === 'dying') dy += Math.round(Math.abs(Math.sin(b.modeT * 0.45)) * 4);
+  g.save();
+  g.translate(Math.round(b.x), Math.round(dy + bob));
+  if (tilt) g.rotate(tilt);
+  var ox = -BOSS_AX, oy = -img.height;
+  if (b.mode === 'dying'){
+    if ((b.modeT >> 1) % 2 === 0) drawFlashSprite(g, img, ox, oy, false, 0.75);
+    else if (b.modeT % 6 < 4) g.drawImage(img, ox, oy);
+  } else if (b.mode === 'rage' && (b.modeT % 10) < 3){
+    drawFlashSprite(g, img, ox, oy, false, 0.55);
+  } else if (b.flash > 0 && (b.flash >> 1) % 2 === 0){
+    drawFlashSprite(g, img, ox, oy, false, 0.8);
+  } else {
+    g.drawImage(img, ox, oy);
+  }
+  // 부채 바람 글로우
+  if (b.mode === 'gust_push' || b.mode === 'gust_pull' || b.mode === 'blade_fan'){
+    var gx = ox + 118, gy = oy + 40;
+    var kk = (b.mode === 'blade_fan') ? clamp(b.modeT / BLADE_WIND, 0, 1) : clamp(b.modeT / GUST_TELE, 0, 1);
     for (var i = 0; i < 6; i++){
       var a = (timeF * 0.12 + i * 1.05) % 6.283;
-      var r = 26 - k * 14 + Math.sin(timeF * 0.3 + i) * 3;
-      g.fillStyle = i % 2 ? '#ffb23f' : '#ff6a2a';
-      g.fillRect(Math.round(gx + Math.cos(a) * r), Math.round(gy + Math.sin(a) * r * 0.7), 3, 3);
+      var r = 30 - kk * 16 + Math.sin(timeF * 0.3 + i) * 3;
+      g.fillStyle = i % 2 ? '#7fe7ff' : '#ffffff';
+      g.fillRect(Math.round(gx + Math.cos(a) * r), Math.round(gy + Math.sin(a) * r * 0.8), 3, 3);
     }
-    g.fillStyle = 'rgba(255,150,40,' + (0.25 + 0.45 * k).toFixed(2) + ')';
-    g.fillRect(Math.round(gx - 14), Math.round(gy - 10), 28, 20);
+    g.fillStyle = 'rgba(127,231,255,' + (0.12 + 0.30 * kk).toFixed(2) + ')';
+    g.fillRect(Math.round(gx - 22), Math.round(gy - 32), 44, 44);
   }
+  g.restore();
 }
 
 // 스프라이트별 얼굴(눈) 중심 — 강풍 때 손으로 가릴 위치
@@ -1939,6 +2283,7 @@ function drawHeroOverlays(g, img, iw, ih, ch, crouched, coverFace, bare){
 function drawPlayer(g){
   var p = player;
   if (!p) return;
+  if (state === 'intro' && !introFlags.popped) return;      // 텐트 안에 숨어 있음
   if (p.dead){
     var im0 = IMG.thermal_shock;
     var rot = p.deathT * 0.21 * (p.deadVx >= 0 ? 1 : -1);
@@ -1972,6 +2317,7 @@ function drawPlayer(g){
     else if (moving) img = (Math.floor(timeF / 6) % 2 === 0) ? IMG.thermal_panic : IMG.thermal_throw;
     else img = IMG.thermal_throw;
   }
+  if (p.introShock > 0) img = IMG.thermal_shock;            // 오프닝: 놀란 표정으로 튀어나옴
   var flip = p.facing < 0;
   var iw = img.width, ih = img.height;
   var ch = crouched ? Math.round(ih * 0.66) : ih;
@@ -2021,11 +2367,33 @@ function drawProjectiles(g){
 function drawBossShots(g){
   for (var i = 0; i < bossShots.length; i++){
     var s = bossShots[i];
-    var im = IMG.ember;
-    // trail
-    g.fillStyle = 'rgba(255,120,40,0.5)';
-    g.fillRect(Math.round(s.x - s.vx * 2.5), Math.round(s.y - s.vy * 2.5), 4, 4);
-    g.drawImage(im, Math.round(s.x - 7), Math.round(s.y - 7));
+    if (s.kind === 'blade'){
+      // 속도 잔상
+      g.globalAlpha = 0.35;
+      g.fillStyle = '#58d6ff';
+      g.fillRect(Math.round(s.x - s.vx * 2.0) - 2, Math.round(s.y - s.vy * 2.0) - 1, 5, 2);
+      g.globalAlpha = 0.20;
+      g.fillRect(Math.round(s.x - s.vx * 3.4) - 2, Math.round(s.y - s.vy * 3.4) - 1, 4, 2);
+      g.globalAlpha = 1;
+      var a = Math.atan2(s.vy, s.vx);
+      g.save();
+      g.translate(Math.round(s.x), Math.round(s.y));
+      g.rotate(a);
+      // 초승달 바람 칼날 (진행 방향 +x)
+      g.fillStyle = '#39c9f5';
+      g.beginPath(); g.arc(0, 0, 11, -1.25, 1.25); g.arc(-6.5, 0, 8.5, 1.02, -1.02, true); g.closePath(); g.fill();
+      g.fillStyle = '#bff6ff';
+      g.beginPath(); g.arc(-1, 0, 8.6, -1.12, 1.12); g.arc(-5.6, 0, 6.4, 0.95, -0.95, true); g.closePath(); g.fill();
+      g.fillStyle = '#ffffff';
+      g.beginPath(); g.arc(-2, 0, 5.8, -0.92, 0.92); g.arc(-4.4, 0, 4.0, 0.80, -0.80, true); g.closePath(); g.fill();
+      g.restore();
+    } else {
+      var im = IMG.ember;
+      // trail
+      g.fillStyle = 'rgba(255,120,40,0.5)';
+      g.fillRect(Math.round(s.x - s.vx * 2.5), Math.round(s.y - s.vy * 2.5), 4, 4);
+      g.drawImage(im, Math.round(s.x - 7), Math.round(s.y - 7));
+    }
   }
 }
 function drawParticles(g, camX){
@@ -2078,8 +2446,10 @@ function drawFloaters(g){
 function drawWeather(){
   var g = ctx;
   var wp = windPower();
-  var slant = wp > 0 ? 0.85 : 0.26;
-  g.strokeStyle = wp > 0 ? 'rgba(190,220,245,0.55)' : 'rgba(150,190,225,0.42)';
+  var bossGustMode = (boss && (boss.mode === 'gust_push' || boss.mode === 'gust_pull') && boss.modeT > GUST_TELE) ? boss.mode : null;
+  var windy = wp > 0 || !!bossGustMode;
+  var slant = windy ? 0.85 : 0.26;
+  g.strokeStyle = windy ? 'rgba(190,220,245,0.55)' : 'rgba(150,190,225,0.42)';
   g.lineWidth = 1;
   g.beginPath();
   for (var i = 0; i < rainDrops.length; i++){
@@ -2088,21 +2458,29 @@ function drawWeather(){
   }
   g.stroke();
   var warnOn2 = wind.mode === 'warn' && state === 'play';
-  if (wp > 0 || warnOn2){
+  if (windy || warnOn2){
     // gust streaks: 돌풍 땐 두 겹으로 세차게, 경고 땐 옅게 예고
-    var nS = wp > 0 ? 26 : 12;
-    var spd = wp > 0 ? 1.9 : 0.85;
+    var nS = windy ? 26 : 12;
+    var spd = windy ? 1.9 : 0.85;
+    var dirRight = bossGustMode === 'gust_pull';
     for (var pass = 0; pass < 2; pass++){
-      if (wp <= 0 && pass === 1) break;
-      g.strokeStyle = pass === 0 ? (wp > 0 ? 'rgba(220,238,255,0.24)' : 'rgba(200,225,250,0.13)') : 'rgba(255,255,255,0.36)';
+      if (!windy && pass === 1) break;
+      g.strokeStyle = pass === 0 ? (windy ? 'rgba(220,238,255,0.24)' : 'rgba(200,225,250,0.13)') : 'rgba(255,255,255,0.36)';
       g.lineWidth = 1;
       g.beginPath();
       for (var s = 0; s < nS; s++){
         var y = 28 + hash(s * 4.1 + pass * 9.7) * 204;
-        var len = 18 + hash(s * 7.3) * 22 + (wp > 0 ? 12 : 0);
-        var x = VW + 80 - ((timeF * (8 + (s % 3) * 3) * spd + s * 97 + pass * 41) % (VW + 240));
-        g.moveTo(x, y); g.lineTo(x + len, y);
-        if (pass === 1) { g.moveTo(x + 34, y + 3); g.lineTo(x + 34 + len * 0.6, y + 3); }
+        var len = 18 + hash(s * 7.3) * 22 + (windy ? 12 : 0);
+        var trav = (timeF * (8 + (s % 3) * 3) * spd + s * 97 + pass * 41) % (VW + 240);
+        if (dirRight){
+          var xr = -80 + trav;
+          g.moveTo(xr, y); g.lineTo(xr - len, y);
+          if (pass === 1) { g.moveTo(xr - 34, y + 3); g.lineTo(xr - 34 - len * 0.6, y + 3); }
+        } else {
+          var x = VW + 80 - trav;
+          g.moveTo(x, y); g.lineTo(x + len, y);
+          if (pass === 1) { g.moveTo(x + 34, y + 3); g.lineTo(x + 34 + len * 0.6, y + 3); }
+        }
       }
       g.stroke();
     }
@@ -2160,6 +2538,13 @@ function drawHUD(){
   var wp = windPower();
   var wcol = wp > 0 ? '#ff5d5d' : (wind.mode === 'warn' ? (((timeF >> 3) & 1) ? '#ff5d5d' : '#ffc0c0') : '#9fc4dd');
   var wn = (wind.mode === 'calm' && wind.extraT <= 0) ? 'WIND  4M/S' : 'WIND 19M/S';
+  if (state === 'intro'){
+    if (introT < INTRO_T.SHAKE){ wn = 'WIND  3M/S'; wcol = '#9fc4dd'; }
+    else { wn = 'WIND 19M/S'; wcol = (((introT - INTRO_T.SHAKE) >> 2) % 2 === 0) ? '#ffffff' : '#ff5d5d'; }
+  } else if (boss && (boss.mode === 'gust_push' || boss.mode === 'gust_pull')){
+    wn = 'WIND 30M/S';
+    wcol = (boss.modeT < GUST_TELE) ? (((boss.modeT >> 2) % 2) === 0 ? '#ff5d5d' : '#ffc0c0') : (((boss.modeT % 8) < 4) ? '#ff5d5d' : '#ffffff');
+  }
   g.textAlign = 'right'; g.font = '8px ' + F_EN; g.fillStyle = wcol;
   g.fillText(wn, VW - 6, 13);
   g.textAlign = 'left';
@@ -2172,17 +2557,48 @@ function drawBossBar(){
   g.fillStyle = 'rgba(4,6,14,0.82)'; g.fillRect(x0, y0, 260, 18);
   g.fillStyle = '#2a3a5c'; g.fillRect(x0, y0, 260, 1); g.fillRect(x0, y0 + 17, 260, 1);
   g.font = '700 10px ' + F_KR; g.textBaseline = 'middle'; g.textAlign = 'left';
-  g.fillStyle = '#ffd9a0'; g.fillText('폭풍 화로', x0 + 6, y0 + 9);
-  var bx = x0 + 64, bw = 188, by = y0 + 5, bh = 8;
-  g.fillStyle = '#1a0f14'; g.fillRect(bx, by, bw, bh);
+  g.fillStyle = boss.enraged ? '#ffb3b3' : '#d6f2ff';
+  g.fillText('바람의 괴물', x0 + 6, y0 + 9);
+  var bx = x0 + 70, bw = 182, by = y0 + 5, bh = 8;
+  g.fillStyle = boss.enraged ? '#170f26' : '#0d1a24'; g.fillRect(bx, by, bw, bh);
   var ratio = clamp(boss.hp / boss.maxhp, 0, 1);
-  g.fillStyle = boss.flash > 0 ? '#ffffff' : (ratio < 0.4 ? '#ff3d2e' : '#ff7a2a');
+  g.fillStyle = boss.flash > 0 ? '#ffffff' : (boss.enraged ? '#9b5bff' : '#35c8e8');
   g.fillRect(bx, by, Math.round(bw * ratio), bh);
-  g.fillStyle = 'rgba(255,220,120,0.55)';
+  g.fillStyle = boss.enraged ? 'rgba(226,205,255,0.55)' : 'rgba(190,246,255,0.55)';
   g.fillRect(bx, by, Math.round(bw * ratio), 2);
+  // 50% 지점(분노 2페이즈 경계) 눈금
+  g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(Math.round(bx + bw * 0.5), by - 1, 1, bh + 2);
   g.strokeStyle = '#f4f7ff'; g.lineWidth = 1; g.strokeRect(bx - 0.5, by - 0.5, bw + 1, bh + 1);
 }
-
+function drawBossCue(){
+  if (!boss || state !== 'play') return;
+  var g = ctx;
+  var b = boss;
+  if (b.mode !== 'gust_push' && b.mode !== 'gust_pull') return;
+  var push = (b.mode === 'gust_push');
+  var active = b.modeT > GUST_TELE;
+  var label = push ? '<< 30M/S 돌풍!' : '흡입 >>!';
+  var col = push ? '#ff7a5c' : '#7fe7ff';
+  var y = 60;
+  g.fillStyle = 'rgba(4,6,14,0.64)'; g.fillRect(VW / 2 - 94, y - 12, 188, 24);
+  g.fillStyle = col; g.fillRect(VW / 2 - 94, y - 12, 188, 1); g.fillRect(VW / 2 - 94, y + 11, 188, 1);
+  var k = (b.modeT >> 2) % 2;
+  txt(g, label, VW / 2, y, 12, active ? '#ffffff' : (k ? col : '#ffe9e2'), '#0a0d18', F_KR, 'center', true);
+  // 방향 화살표 (진행 방향으로 흐르는 삼각형)
+  var ph = (timeF >> 1) % 3;
+  for (var i = 0; i < 3; i++){
+    var lit = (i === ph);
+    var ax = push ? (VW / 2 - 82 - i * 4) : (VW / 2 + 82 + i * 4);
+    var acol = lit ? '#ffffff' : col;
+    if (push){
+      g.fillStyle = acol;
+      g.beginPath(); g.moveTo(ax - 4, y); g.lineTo(ax + 2, y - 4); g.lineTo(ax + 2, y + 4); g.closePath(); g.fill();
+    } else {
+      g.fillStyle = acol;
+      g.beginPath(); g.moveTo(ax + 4, y); g.lineTo(ax - 2, y - 4); g.lineTo(ax - 2, y + 4); g.closePath(); g.fill();
+    }
+  }
+}
 function drawWarning(){
   if (warningT <= 0) return;
   var g = ctx;
@@ -2190,7 +2606,7 @@ function drawWarning(){
   g.fillStyle = 'rgba(60,0,6,0.55)'; g.fillRect(0, 96, VW, 62);
   g.fillStyle = '#ff3b4e'; g.fillRect(0, 96, VW, 2); g.fillRect(0, 156, VW, 2);
   if (blink) txt(g, 'WARNING', VW / 2, 114, 14, '#ff4757', '#2a0008', F_EN);
-  txt(g, '폭풍 화로', VW / 2, 138, 20, '#ffd23f', '#2a0008', F_KR, 'center', true);
+  txt(g, '바람의 괴물', VW / 2, 138, 20, '#ffd23f', '#2a0008', F_KR, 'center', true);
 }
 
 function drawTitleOverlay(){
@@ -2222,6 +2638,33 @@ function drawTitleOverlay(){
   g.fillText(recStr, VW / 2, 250);
 }
 
+function drawIntroLanternGlow(g, tn){
+  // 0.0~0.9초: 텐트 문틈으로 새어 나오는 따뜻한 랜턴 불빛
+  if (introT >= INTRO_T.SHAKE) return;
+  var baseY = GROUND_Y;
+  var pulse = 0.72 + 0.28 * Math.sin(worldT * 0.16);
+  var dx = tn.x + 6, dh = Math.round(tn.h * 0.58);
+  g.fillStyle = 'rgba(255,186,84,' + (0.55 * pulse).toFixed(2) + ')';
+  g.fillRect(dx - 5, baseY - dh + 2, 10, dh - 2);
+  g.fillStyle = 'rgba(255,226,150,' + (0.85 * pulse).toFixed(2) + ')';
+  g.fillRect(dx - 3, baseY - dh + 6, 6, 8);
+  g.fillStyle = 'rgba(255,246,205,' + (0.95 * pulse).toFixed(2) + ')';
+  g.fillRect(dx - 1, baseY - dh + 9, 2, 3);
+  // 바닥에 비치는 빛 웅덩이
+  g.fillStyle = 'rgba(255,176,74,' + (0.16 * pulse).toFixed(2) + ')';
+  for (var i = 0; i < 4; i++) g.fillRect(dx - 16 + i * 8, baseY - 2 + i, 40 - i * 8, 2);
+}
+function drawIntroOverlay(){
+  var g = ctx;
+  if ((timeF >> 5) % 2 === 0){
+    txt(g, '아무 키나 탭 → 건너뛰기', VW - 8, VH - 16, 9, '#cfe2ff', '#000000', F_KR, 'right');
+  }
+  if (introFlags.popped && introT < INTRO_T.POP + 44 && player && !player.onGround){
+    var k = introT - INTRO_T.POP;
+    var bobY = Math.round(Math.sin(k * 0.5) * 2);
+    txt(g, '!', Math.round(player.x), Math.round(player.y - 72 + bobY), 22, '#ffd23f', '#1a0d00', F_EN);
+  }
+}
 function drawPauseOverlay(){
   var g = ctx;
   g.fillStyle = 'rgba(3,5,12,0.74)'; g.fillRect(0, 0, VW, VH);
@@ -2252,7 +2695,7 @@ function drawClearOverlay(){
   if (!clearInfo) return;
   g.fillStyle = 'rgba(3,6,16,0.8)'; g.fillRect(0, 0, VW, VH);
   txt(g, 'STAGE CLEAR!', VW / 2, 38, 14, '#ffd23f', '#1c0f00', F_EN);
-  txt(g, '황포의 밤 · 폭풍 화로 격파', VW / 2, 58, 12, '#cfe2ff', '#000', F_KR);
+  txt(g, '황포의 밤 · 바람의 괴물 격파', VW / 2, 58, 12, '#cfe2ff', '#000', F_KR);
 
   var x0 = VW / 2 - 135, y0 = 70, w = 270, h = 138;
   g.fillStyle = 'rgba(8,14,28,0.92)'; g.fillRect(x0, y0, w, h);
@@ -2324,8 +2767,10 @@ function render(){
   } else {
     drawHUD();
     drawBossBar();
+    drawBossCue();
     drawWarning();
-    if (state === 'pause') drawPauseOverlay();
+    if (state === 'intro') drawIntroOverlay();
+    else if (state === 'pause') drawPauseOverlay();
     else if (state === 'gameover') drawGameOverOverlay();
     else if (state === 'clear') drawClearOverlay();
   }
@@ -2374,6 +2819,8 @@ window.__OTG = {
       enemies: enemies.length, bossHp: boss ? boss.hp : null, bossMode: boss ? boss.mode : null,
       wind: wind.mode, windExtra: wind.extraT, timeF: timeF, gameFrames: gameFrames, proj: projectiles.length,
       overT: overT, weapons: player ? player.weapons.join('/') : '', iframe: player?player.iframe:0, dead: player?player.dead:false, deathT: player?player.deathT:0, hitstop: hitstop,
+      introT: introT, launched: introFlags.launched, popped: introFlags.popped, shock: player ? player.introShock : 0, onGround: player ? player.onGround : true,
+      bossEnraged: boss ? !!boss.enraged : false, bossMax: boss ? boss.maxhp : null, bossModeT: boss ? boss.modeT : 0, bossDebris: bossDebris.length, bossShots: bossShots.length, skyBolts: skyBolts.length, bossPatIdx: boss ? boss.patIdx : -1, flashA: Math.round(flashA * 100) / 100,
       crouch: player ? !!player.crouch : false, ph: player ? player.h : 0, vx: player ? Math.round(player.vx * 100) / 100 : 0,
       gust: windPower(), debris: windDebris.length, debrisKinds: windDebris.map(function(o){ return o.kind; }).join(','),
       tentsAway: TENTS.filter(function(t){ return !!t.away; }).length,
@@ -2386,7 +2833,18 @@ window.__OTG = {
   setDown: function(on){ input.down = !!on; },
   step: function(n){ for (var i = 0; i < (n || 1); i++) step(); },
   records: function(){ return records; },
-  clearNow: function(){ if (boss){ boss.hp = 1; hitBoss(1); } }
+  clearNow: function(){ if (boss){ boss.hp = 1; hitBoss(1); } },
+  intro: startIntro,
+  skipIntro: skipIntro,
+  enrage: function(){ if (boss && !boss.enraged){ enterRage(); } },
+  bossGust: function(dir){ if (boss){ startBossPattern(dir === 'pull' ? 'gust_pull' : 'gust_push'); } },
+  bossBlade: function(){ if (boss){ startBossPattern('blade_fan'); } },
+  bossToss: function(){ if (boss){ startBossPattern('debris_toss'); } },
+  bossBolt: function(){ if (boss){ startBossPattern('bolt'); } },
+  place: function(x){ if (player){ player.x = x; player.y = GROUND_Y; player.vy = 0; player.onGround = true; } },
+  bossDebrisInfo: function(){ return bossDebris.map(function(o){ return { kind: o.kind, x: Math.round(o.x), y: Math.round(o.y), hitDone: !!o.hitDone, bounced: !!o.bounced }; }); },
+  bossShotsInfo: function(){ return bossShots.map(function(o){ return { kind: o.kind || 'ember', x: Math.round(o.x), y: Math.round(o.y) }; }); },
+  floaterTexts: function(){ return floaters.map(function(f){ return f.text; }); }
 };
 
 })();
